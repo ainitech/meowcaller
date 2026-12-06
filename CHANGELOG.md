@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/relaylatency — `implemented`
+
+- The callee no longer sends its own `<relaylatency>` by default. A wire trace
+  of a working third-party callee on the same Cloud API coexistence number
+  shows it only acknowledging the server's relay latency reports and never
+  reporting one, the Rust reference has the builder unwired, and zapo's callee
+  sends none; the announcement introduced in v0.0.8 is the prime suspect for
+  the server's error ack after the accept. It remains available as the opt-in
+  `WithRelayLatencyAnnounce()` client option. Received reports are still
+  acknowledged and recorded.
+
 ### signaling/error-ack — `implemented`
 
 - An `<ack class="call" error=…>` no longer ends the call unconditionally.

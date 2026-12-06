@@ -1,6 +1,6 @@
 # Relaylatency (callee side)
 
-**Status:** implemented; unit-tested; live retest pending
+**Status:** implemented; announcement off by default since v0.0.13 (opt-in `WithRelayLatencyAnnounce`); live retest pending
 
 **Reference pinned at:**
 

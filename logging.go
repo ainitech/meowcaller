@@ -10,8 +10,9 @@ import (
 type Option func(*config)
 
 type config struct {
-	log  zerolog.Logger
-	diag *diag.Recorder
+	log                  zerolog.Logger
+	diag                 *diag.Recorder
+	announceRelayLatency bool
 }
 
 func resolveConfig(opts []Option) config {
@@ -27,6 +28,14 @@ func resolveConfig(opts []Option) config {
 // Pass the logger from a context, e.g. WithLogger(*zerolog.Ctx(ctx)).
 func WithLogger(l zerolog.Logger) Option {
 	return func(c *config) { c.log = l }
+}
+
+// WithRelayLatencyAnnounce makes the callee send one <relaylatency> naming the relay it is
+// on once that relay answered the allocate. Off by default: the official clients and the
+// working third-party callees send none, and a server that refuses it answers with an
+// error ack. Received relay latency reports are acknowledged either way.
+func WithRelayLatencyAnnounce() Option {
+	return func(c *config) { c.announceRelayLatency = true }
 }
 
 // WithDiagnostics attaches a developer-only *diag.Recorder that dumps exact,
