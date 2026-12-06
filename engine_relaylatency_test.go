@@ -139,7 +139,7 @@ func TestAnnounceRelayLatencyRetriesAfterAFailedSend(t *testing.T) {
 	}
 }
 
-func TestAnswerAfterCallerMuteSendsTheAcceptAtOnce(t *testing.T) {
+func TestAnswerSendsTheAcceptAtOnce(t *testing.T) {
 	eng, call := testEngineWithIncomingCall()
 	var sent []waBinary.Node
 	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
@@ -151,7 +151,7 @@ func TestAnswerAfterCallerMuteSendsTheAcceptAtOnce(t *testing.T) {
 		t.Fatalf("answer: %v", err)
 	}
 	if len(sent) != 2 {
-		t.Fatalf("sent %d stanzas, want the accept (then its mute_v2) right away since the caller's mute_v2 is already here", len(sent))
+		t.Fatalf("sent %d stanzas, want the accept (then its mute_v2) right away", len(sent))
 	}
 	action := sent[0].Content.([]waBinary.Node)
 	if len(action) != 1 || action[0].Tag != "accept" {
@@ -162,19 +162,20 @@ func TestAnswerAfterCallerMuteSendsTheAcceptAtOnce(t *testing.T) {
 	}
 }
 
-func TestAnswerBeforeCallerMuteWaitsForIt(t *testing.T) {
+func TestAnswerBeforeCallerMuteDoesNotWaitForIt(t *testing.T) {
 	eng, call := testEngineWithIncomingCall()
 	sends := 0
 	eng.sendCallNode = func(context.Context, waBinary.Node) error { sends++; return nil }
+	eng.calls[call.id].peerMuteSeen = false
 	if err := eng.answer(call, AnswerOptions{}); err != nil {
 		t.Fatalf("answer: %v", err)
 	}
-	if sends != 0 || !eng.calls[call.id].acceptPending {
-		t.Fatal("before the caller's mute_v2 the accept must stay deferred")
+	if sends != 2 || eng.calls[call.id].acceptPending {
+		t.Fatalf("the accept must go out on Answer whatever the mute_v2 state: sent %d, pending %v", sends, eng.calls[call.id].acceptPending)
 	}
 	eng.sendAccept(call.id, peerJID(), creatorJID())
 	if sends != 2 {
-		t.Fatalf("the deferred accept and its mute_v2 must go out on the mute_v2 path, sent %d", sends)
+		t.Fatal("a second sendAccept must be a no-op")
 	}
 }
 

@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/answer — `implemented`
+
+- `Call.Answer` now sends the `<accept>` immediately, never waiting for the
+  caller's first `<mute_v2>`. The deferral came from a WA Web capture; the
+  consumer's diagnostics show the server answering every accept sent after
+  that mute_v2 with error 500, while a callee trace that connects on the same
+  number sends the accept before it and receives `<transport>` and
+  `<mute_v2>` in reply. The mute_v2 handler now only releases the video send
+  hold and feeds the mute-state listener. Directed change; live retest
+  pending.
+
 ### signaling/accept — `implemented`
 
 - The callee `<accept>` no longer carries the WA Web `<metadata

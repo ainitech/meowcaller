@@ -83,7 +83,7 @@ type engineCall struct {
 	inviteSelfDevice  groupCallDevice
 	invitePeerDevice  groupCallDevice
 
-	// The callee <accept> is deferred until the caller's <mute_v2> arrives.
+	// acceptPending is set by Answer and cleared once the callee <accept> has gone out.
 	acceptPending bool
 }
 
@@ -553,7 +553,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 // onOffer handles an inbound <offer> event: it decrypts the callKey, captures any relay
 // data, registers the Call in the Ringing phase, sends the <preaccept> eagerly (a
 // preparation step, independent of the later Answer/Reject), and fires the
-// OnIncomingCall listener. Only the <accept> is deferred to Answer.
+// OnIncomingCall listener. Only the <accept> waits for Answer.
 func (e *engine) onOffer(ev *events.CallOffer) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/33854919e64bdd4b053054ac9764d8fc63027b57/datasheets/voip-group-invite-accept.md#L28-L40
 	groupSnapshot, isGroup, groupErr := signaling.ParseGroupInviteSnapshot(ev.Data)
@@ -737,10 +737,11 @@ func (e *engine) preaccept(c *Call) error {
 	return e.sendPreaccept(c.id, to, creator, video)
 }
 
-// answer accepts an inbound call: it marks the call to accept (the actual <accept> is
-// deferred until the caller's <mute_v2>, which onCallRaw fires) and brings media up. The
-// <preaccept> was already sent eagerly when the offer arrived, so Answer only commits to
-// the call. Media comes up once callKey+relay are both known.
+// answer accepts an inbound call: it sends the <accept> at once and brings media up. The
+// <preaccept> was already sent eagerly when the offer arrived. The server answers the
+// accept with <transport> and <mute_v2>; an accept sent after the caller's first mute_v2
+// is refused with error 500, so the accept never waits for that stanza. Media comes up
+// once callKey+relay are both known.
 func (e *engine) answer(c *Call, opts AnswerOptions) error {
 	m := e.lookup(c.id)
 	if m == nil {
@@ -762,21 +763,18 @@ func (e *engine) answer(c *Call, opts AnswerOptions) error {
 	e.mu.Lock()
 	m.acceptPending = true
 	m.videoCaps = opts.VideoCaps
-	muteSeen, to, creator := m.peerMuteSeen, m.from, m.creator
+	to, creator := m.from, m.creator
 	e.mu.Unlock()
 
 	c.setPhase(CallPhaseConnecting)
-	// The <accept> is normally sent on the caller's first <mute_v2>. When Answer comes
-	// after that stanza already arrived (an integrator deciding seconds later), no second
-	// mute_v2 will come, so the accept goes out now.
-	if muteSeen {
-		e.sendAccept(c.id, to, creator)
-	}
+	// Source of truth: AstraCalls wire trace, 2026-12-06 (accept at +3050 ms, before the
+	// caller's mute_v2 at +3876 ms; the server answers the accept with transport+mute_v2).
+	e.sendAccept(c.id, to, creator)
 	e.maybeStartMedia(c.id)
 	return nil
 }
 
-// sendAccept sends the deferred callee <accept> (once): a single audio rate and no
+// sendAccept sends the callee <accept> (once): a single audio rate and no
 // capability (capability+both-rates fails). The WA Web metadata (abtest bucket list) is
 // left out, as the callee trace that connects on a Cloud API coexistence number has none.
 func (e *engine) sendAccept(callID string, to, creator types.JID) {
@@ -808,7 +806,7 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 		e.c.log.Error().Err(err).Str("call_id", callID).Msg("send accept failed")
 		return
 	}
-	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted (caller's mute_v2 seen)")
+	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted")
 
 	// The official clients announce their microphone state right after the accept; the
 	// peer acts on it and treats the device as ready to receive audio.
@@ -1282,9 +1280,9 @@ func (e *engine) onCallErrorAck(ack *waBinary.Node, errCode string) {
 	e.finishCall(callID, "server:"+errCode)
 }
 
-// onCallRaw sees every raw <call> node before whatsmeow processes it. It fires the
-// deferred <accept> when the caller's first <mute_v2> arrives (whatsmeow surfaces no
-// mute event, so this is the only place we see it).
+// onCallRaw sees every raw <call> node before whatsmeow processes it. The caller's
+// <mute_v2> is observed here (whatsmeow surfaces no mute event): it releases the video
+// send hold and feeds the Call's mute-state listener.
 // onCallRaw inspects a raw <call> node before whatsmeow processes it. It returns true when
 // it has fully handled the node (including sending the appropriate ack), so the caller skips
 // whatsmeow's generic typeless ack.
@@ -1318,12 +1316,10 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		}
 		muteState := mv.String("mute-state")
 		muted := muteState == "1"
-		// The deferred <accept> fires on the FIRST mute_v2 only — it arrives right after
-		// the relaylatency/transport. Later mute_v2 nodes are in-call mute-state changes
-		// (e.g. 1→0) and must not re-run the accept path on an already-accepted call.
+		// The first mute_v2 arrives right after the relaylatency/transport; later ones are
+		// in-call mute-state changes (e.g. 1→0).
 		e.mu.Lock()
 		m := e.calls[callID]
-		pending := m != nil && m.acceptPending
 		var holdSender *videoSender
 		if m != nil && !m.peerMuteSeen {
 			m.peerMuteSeen = true
@@ -1338,20 +1334,11 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 				fn(muted)
 			}
 		}
-		if !pending {
-			e.c.log.Debug().
-				Str("call_id", callID).
-				Str("mute_state", muteState).
-				Bool("muted", muted).
-				Msg("mute_v2 observed; call not awaiting accept")
-			return false
-		}
-		e.c.log.Info().
+		e.c.log.Debug().
 			Str("call_id", callID).
 			Str("mute_state", muteState).
 			Bool("muted", muted).
-			Msg("first mute_v2 received; sending deferred accept")
-		e.sendAccept(callID, callNode.AttrGetter().JID("from"), mv.JID("call-creator"))
+			Msg("mute_v2 observed")
 		return false
 	case "video":
 		// Acknowledge the <video> stanza with type="video" — the mid-call video-upgrade
