@@ -7,6 +7,20 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/answer — `implemented`
+
+- `Call.Answer` called after the caller's first `<mute_v2>` now sends the
+  `<accept>` immediately. The accept used to be deferred to the mute_v2 path
+  only, so an integrator answering a second or more after the offer (while
+  letting the paired phone ring) never sent it: the deferred accept waited for
+  a second mute_v2 that never comes. An Answer before the mute_v2 still waits
+  for it, as before.
+- New `Call.PreAccept`: sends the callee `<preaccept>` once for an inbound
+  call still ringing. The engine already sends it when the offer arrives, so
+  it is normally a no-op and only re-sends after a failed eager send.
+  Preaccept and accept now go through the same transmit path as the other
+  call stanzas, which made both testable.
+
 ### signaling/reject — `implemented`
 
 - A `<reject>` on an inbound call from another device of this account (the

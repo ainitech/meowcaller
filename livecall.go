@@ -280,6 +280,13 @@ func (c *Call) Answer() error { return c.eng.answer(c, AnswerOptions{}) }
 // (for example the video capabilities to declare on the <accept>).
 func (c *Call) AnswerWithOptions(opts AnswerOptions) error { return c.eng.answer(c, opts) }
 
+// PreAccept sends the callee <preaccept>, telling the server and the caller that this
+// device is ringing and may still answer even if another device of the account declines.
+// The engine already sends it when the offer arrives, so this is normally a no-op; it
+// re-sends only when that send failed. It establishes no media. Idempotent; an error for
+// an outgoing call or one no longer ringing.
+func (c *Call) PreAccept() error { return c.eng.preaccept(c) }
+
 // Reject declines an inbound call.
 func (c *Call) Reject() error { return c.eng.reject(c) }
 

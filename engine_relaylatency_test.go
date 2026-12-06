@@ -138,3 +138,74 @@ func TestAnnounceRelayLatencyRetriesAfterAFailedSend(t *testing.T) {
 		t.Fatal("once announced, nothing more goes out")
 	}
 }
+
+func TestAnswerAfterCallerMuteSendsTheAcceptAtOnce(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	eng.calls[call.id].peerMuteSeen = true
+	if err := eng.answer(call, AnswerOptions{}); err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want the accept right away since the caller's mute_v2 is already here", len(sent))
+	}
+	action := sent[0].Content.([]waBinary.Node)
+	if len(action) != 1 || action[0].Tag != "accept" {
+		t.Fatalf("stanza = %+v, want <accept>", sent[0].Content)
+	}
+	if eng.calls[call.id].acceptPending {
+		t.Fatal("acceptPending must clear once the accept went out")
+	}
+}
+
+func TestAnswerBeforeCallerMuteWaitsForIt(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	sends := 0
+	eng.sendCallNode = func(context.Context, waBinary.Node) error { sends++; return nil }
+	if err := eng.answer(call, AnswerOptions{}); err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if sends != 0 || !eng.calls[call.id].acceptPending {
+		t.Fatal("before the caller's mute_v2 the accept must stay deferred")
+	}
+	eng.sendAccept(call.id, peerJID(), creatorJID())
+	if sends != 1 {
+		t.Fatalf("the deferred accept must go out on the mute_v2 path, sent %d", sends)
+	}
+}
+
+func TestPreAcceptIsIdempotentAndInboundOnly(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	sends := 0
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sends++
+		action := node.Content.([]waBinary.Node)
+		if action[0].Tag != "preaccept" {
+			t.Fatalf("stanza = %+v, want <preaccept>", node.Content)
+		}
+		return nil
+	}
+	if err := call.PreAccept(); err != nil || sends != 1 {
+		t.Fatalf("first PreAccept: err=%v sends=%d, want one preaccept", err, sends)
+	}
+	if err := call.PreAccept(); err != nil || sends != 1 {
+		t.Fatalf("second PreAccept: err=%v sends=%d, want a no-op", err, sends)
+	}
+
+	eng2, call2 := testEngineWithIncomingCall()
+	eng2.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
+	call2.setPhase(CallPhaseConnecting)
+	if err := call2.PreAccept(); err == nil {
+		t.Fatal("a call past ringing must refuse PreAccept")
+	}
+
+	eng3, call3 := testEngineWithOutgoingCall()
+	eng3.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
+	if err := call3.PreAccept(); err == nil {
+		t.Fatal("an outgoing call must refuse PreAccept")
+	}
+}

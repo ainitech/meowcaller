@@ -61,6 +61,7 @@ type engineCall struct {
 	peerMuteSeen      bool                         // the peer's first <mute_v2> arrived (it is ready to receive video)
 	peerVideoPending  bool                         // we accepted the peer's upgrade; its <video state=1> is still to come
 	relayAnnounced    bool                         // our one <relaylatency> naming the relay we are on has gone out
+	preacceptSent     bool                         // the callee <preaccept> for this inbound call has gone out
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
 	remoteVideo       bool                         // the peer is sending video to this client
@@ -235,6 +236,15 @@ func (e *engine) transmitCallNode(ctx context.Context, node waBinary.Node) error
 		return errors.New("meowcaller: call signaling is unavailable")
 	}
 	return e.sendCallNode(ctx, node)
+}
+
+// nextRequestID is the stanza id for callee signaling (preaccept/accept): whatsmeow's
+// request id when a client is attached, else a random id for tests.
+func (e *engine) nextRequestID() string {
+	if e.c != nil && e.c.wa != nil {
+		return e.c.wa.DangerousInternals().GenerateRequestID()
+	}
+	return e.nextCallNodeID()
 }
 
 func (e *engine) nextCallNodeID() string {
@@ -666,15 +676,44 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 		callID,
 		to,
 		creator,
-		e.c.wa.DangerousInternals().GenerateRequestID(),
+		e.nextRequestID(),
 		[]string{"16000"},
 		video,
 	)
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), pre); err != nil {
+	if err := e.transmitCallNode(context.Background(), pre); err != nil {
 		return fmt.Errorf("send preaccept: %w", err)
 	}
+	e.mu.Lock()
+	if m := e.calls[callID]; m != nil {
+		m.preacceptSent = true
+	}
+	e.mu.Unlock()
 	e.c.log.Info().Str("call_id", callID).Msg("preaccepted (preparation; awaiting Answer/Reject)")
 	return nil
+}
+
+// preaccept sends the callee <preaccept> for an inbound call that has not yet been
+// answered, once. The engine already sends it when the offer arrives; this covers a send
+// that failed then, and lets an integrator assert the device is ringing before deciding.
+func (e *engine) preaccept(c *Call) error {
+	m := e.lookup(c.id)
+	if m == nil {
+		return fmt.Errorf("meowcaller: unknown call %s", c.id)
+	}
+	e.mu.Lock()
+	sent := m.preacceptSent
+	direction, to, creator, video := m.direction, m.from, m.creator, m.localVideo || m.remoteVideo
+	e.mu.Unlock()
+	if sent {
+		return nil
+	}
+	if direction != CallDirectionIncoming {
+		return errors.New("meowcaller: preaccept is for inbound calls")
+	}
+	if phase := c.State(); phase != CallPhaseRinging {
+		return fmt.Errorf("meowcaller: cannot preaccept a call in phase %v", phase)
+	}
+	return e.sendPreaccept(c.id, to, creator, video)
 }
 
 // answer accepts an inbound call: it marks the call to accept (the actual <accept> is
@@ -702,9 +741,16 @@ func (e *engine) answer(c *Call, opts AnswerOptions) error {
 	e.mu.Lock()
 	m.acceptPending = true
 	m.videoCaps = opts.VideoCaps
+	muteSeen, to, creator := m.peerMuteSeen, m.from, m.creator
 	e.mu.Unlock()
 
 	c.setPhase(CallPhaseConnecting)
+	// The <accept> is normally sent on the caller's first <mute_v2>. When Answer comes
+	// after that stanza already arrived (an integrator deciding seconds later), no second
+	// mute_v2 will come, so the accept goes out now.
+	if muteSeen {
+		e.sendAccept(c.id, to, creator)
+	}
 	e.maybeStartMedia(c.id)
 	return nil
 }
@@ -730,12 +776,12 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 		Video:      isVideo,
 		VideoCaps:  videoCaps,
 	})
-	accept.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), accept); err != nil {
+	accept.Attrs["id"] = e.nextRequestID()
+	if err := e.transmitCallNode(context.Background(), accept); err != nil {
 		e.c.log.Error().Err(err).Str("call_id", callID).Msg("send accept failed")
 		return
 	}
-	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted (after mute_v2)")
+	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted (caller's mute_v2 seen)")
 }
 
 // reject declines an inbound call.
