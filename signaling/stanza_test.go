@@ -205,3 +205,15 @@ func TestTerminateWithTargets(t *testing.T) {
 		t.Error("destination missing")
 	}
 }
+
+func TestAcceptNetMediumMatchesTheOffer(t *testing.T) {
+	peer, creator := peerJID(), creatorJID()
+	accept := BuildAccept(&AcceptParams{CallID: "CID", To: peer, CallCreator: creator, AudioRates: []string{"16000"}})
+	net, ok := getChild(t, contentNodes(t, accept)[0], "net")
+	if !ok {
+		t.Fatal("accept net child missing")
+	}
+	if medium, _ := attrString(net, "medium"); medium != "3" {
+		t.Fatalf("accept net medium = %q, want 3", medium)
+	}
+}

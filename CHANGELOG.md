@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/accept — `implemented`
+
+- The callee `<accept>` now carries `<net medium="3"/>`, matching the offer
+  and the callee trace that connects on a Cloud API coexistence number; the
+  Rust reference and the WA Web capture used 2. Directed change; live retest
+  pending.
+
 ### signaling/relaylatency — `implemented`
 
 - The callee no longer sends its own `<relaylatency>` by default. A wire trace

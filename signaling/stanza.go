@@ -127,7 +127,7 @@ type AcceptParams struct {
 	VideoCaps *VideoCapabilities
 }
 
-// BuildAccept builds <accept>: audio → [video] → [te priority=2] → net medium=2 → encopt →
+// BuildAccept builds <accept>: audio → [video] → [te priority=2] → net medium=3 → encopt →
 // [capability] → [metadata] → [rte] → [voip_settings].
 func BuildAccept(p *AcceptParams, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L124-L162
@@ -151,7 +151,10 @@ func BuildAccept(p *AcceptParams, log ...zerolog.Logger) waBinary.Node {
 	if p.RelayTe != nil {
 		children = append(children, waBinary.Node{Tag: "te", Attrs: waBinary.Attrs{"priority": "2"}, Content: p.RelayTe})
 	}
-	children = append(children, waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "2"}})
+	// medium=3 here, as in the offer: the Rust reference and the WA Web capture use 2, but
+	// the callee trace that connects on a Cloud API coexistence number sends 3.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/main/internal/voip/signaling/signaling_build.go
+	children = append(children, waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "3"}})
 	children = append(children, waBinary.Node{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}})
 	if p.Capability != nil {
 		children = append(children, waBinary.Node{Tag: "capability", Attrs: waBinary.Attrs{"ver": "1"}, Content: p.Capability})
