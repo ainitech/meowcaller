@@ -7,6 +7,19 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/error-ack — `implemented`
+
+- An `<ack class="call" error=…>` no longer ends the call unconditionally.
+  Every call stanza we send (offer, preaccept, accept, relaylatency, mute_v2)
+  is remembered by id, and the ack is read against the stanza it answers:
+  an error on the offer, preaccept or accept ends the call as before; an
+  error on anything else is logged with the stanza kind, the ack id and the
+  server's error attributes, and the call goes on. An ack that cannot be
+  attributed keeps the previous teardown. The log line and the
+  `server_error_ack` diag event now say which stanza the server refused.
+- After the callee `<accept>`, a `<mute_v2 mute-state="0">` is sent, as the
+  official clients do right after accepting.
+
 ### signaling/answer — `implemented`
 
 - `Call.Answer` called after the caller's first `<mute_v2>` now sends the

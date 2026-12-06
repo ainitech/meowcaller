@@ -62,6 +62,7 @@ type engineCall struct {
 	peerVideoPending  bool                         // we accepted the peer's upgrade; its <video state=1> is still to come
 	relayAnnounced    bool                         // our one <relaylatency> naming the relay we are on has gone out
 	preacceptSent     bool                         // the callee <preaccept> for this inbound call has gone out
+	sentStanzas       map[string]string            // stanza id -> kind (offer/preaccept/accept/relaylatency/mute_v2) for error acks
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
 	remoteVideo       bool                         // the peer is sending video to this client
@@ -237,6 +238,22 @@ func (e *engine) transmitCallNode(ctx context.Context, node waBinary.Node) error
 	}
 	return e.sendCallNode(ctx, node)
 }
+
+// noteSentStanza remembers which call stanza an id belongs to, so an error <ack> can be
+// read against the stanza it answers. The caller holds e.mu.
+func (m *engineCall) noteSentStanza(id, kind string) {
+	if id == "" {
+		return
+	}
+	if m.sentStanzas == nil {
+		m.sentStanzas = make(map[string]string)
+	}
+	m.sentStanzas[id] = kind
+}
+
+// essentialCallStanzas are the stanzas whose rejection by the server means the call cannot
+// proceed; an error ack on any other stanza is logged and the call goes on.
+var essentialCallStanzas = map[string]bool{"offer": true, "preaccept": true, "accept": true}
 
 // nextRequestID is the stanza id for callee signaling (preaccept/accept): whatsmeow's
 // request id when a client is attached, else a random id for tests.
@@ -495,7 +512,8 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	})
 	// The builder leaves the <call> stanza id to the I/O layer; without it the server
 	// can't route/ack the offer, so it never reaches the callee.
-	offer.Attrs["id"] = cli.GenerateMessageID()
+	offerID := cli.GenerateMessageID()
+	offer.Attrs["id"] = offerID
 
 	call := &Call{eng: e, id: callID, peer: peerLID, phase: CallPhaseCalling}
 
@@ -508,6 +526,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	m.creator = self
 	m.from = peerLID
 	m.direction = CallDirectionOutgoing
+	m.noteSentStanza(offerID, "offer")
 	m.localVideo = opts.Video
 	m.remoteVideo = opts.Video
 	m.videoCaps = opts.VideoCaps
@@ -672,11 +691,12 @@ func (e *engine) onGroupOffer(ev *events.CallOffer, update groupCallUpdate) {
 // eagerly when the offer arrives (see onOffer), independent of the later Answer/Reject
 // decision. Video calls also advertise the H.264 decoder before the final accept.
 func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool) error {
+	wrapperID := e.nextRequestID()
 	pre := signaling.BuildPreaccept(
 		callID,
 		to,
 		creator,
-		e.nextRequestID(),
+		wrapperID,
 		[]string{"16000"},
 		video,
 	)
@@ -686,6 +706,7 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 	e.mu.Lock()
 	if m := e.calls[callID]; m != nil {
 		m.preacceptSent = true
+		m.noteSentStanza(wrapperID, "preaccept")
 	}
 	e.mu.Unlock()
 	e.c.log.Info().Str("call_id", callID).Msg("preaccepted (preparation; awaiting Answer/Reject)")
@@ -776,12 +797,33 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 		Video:      isVideo,
 		VideoCaps:  videoCaps,
 	})
-	accept.Attrs["id"] = e.nextRequestID()
+	acceptID := e.nextRequestID()
+	accept.Attrs["id"] = acceptID
+	e.mu.Lock()
+	if current := e.calls[callID]; current != nil {
+		current.noteSentStanza(acceptID, "accept")
+	}
+	e.mu.Unlock()
 	if err := e.transmitCallNode(context.Background(), accept); err != nil {
 		e.c.log.Error().Err(err).Str("call_id", callID).Msg("send accept failed")
 		return
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted (caller's mute_v2 seen)")
+
+	// The official clients announce their microphone state right after the accept; the
+	// peer acts on it and treats the device as ready to receive audio.
+	// Source of truth: https://github.com/vinikjkkj/zapo/commit/79148618ca3469474fe4773ee677c8fa99b17d58
+	mute := signaling.BuildMuteV2(callID, to, creator, "0")
+	muteID := e.nextCallNodeID()
+	mute.Attrs["id"] = muteID
+	e.mu.Lock()
+	if current := e.calls[callID]; current != nil {
+		current.noteSentStanza(muteID, "mute_v2")
+	}
+	e.mu.Unlock()
+	if err := e.transmitCallNode(context.Background(), mute); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("post-accept mute_v2 failed")
+	}
 }
 
 // reject declines an inbound call.
@@ -902,7 +944,13 @@ func (e *engine) announceRelayLatency(callID string) bool {
 		RelayName:    own.relayName,
 		AddressBytes: own.addr,
 	})
-	node.Attrs["id"] = e.nextCallNodeID()
+	announceID := e.nextCallNodeID()
+	node.Attrs["id"] = announceID
+	e.mu.Lock()
+	if current := e.calls[callID]; current == m {
+		current.noteSentStanza(announceID, "relaylatency")
+	}
+	e.mu.Unlock()
 	if err := e.transmitCallNode(context.Background(), node); err != nil {
 		e.mu.Lock()
 		if current := e.calls[callID]; current == m {
@@ -1157,12 +1205,7 @@ func audioFramesPerPacket(vs *signaling.VoipSettings) int {
 // caller bring up media. An error ack tears the call down.
 func (e *engine) onCallAck(ack *waBinary.Node) {
 	if errCode := ack.AttrGetter().String("error"); errCode != "" {
-		callID := ""
-		if en := findChild(ack, "error"); en != nil {
-			callID = en.AttrGetter().String("call-id")
-		}
-		e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).Msg("call rejected by server")
-		e.finishCall(callID, "server:"+errCode)
+		e.onCallErrorAck(ack, errCode)
 		return
 	}
 	groupUpdate, isGroup, groupErr := signaling.ParseInitialGroupCallAck(ack)
@@ -1190,6 +1233,53 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 	}
 	e.mu.Unlock()
 	e.onRelay(callID, ack)
+}
+
+// onCallErrorAck handles an <ack class="call" error=…>. The ack id names the stanza it
+// answers: an error on the offer, preaccept or accept ends the call, as the server will
+// not carry it; an error on anything else (relaylatency, mute_v2, …) is logged with the
+// stanza it hit and the call goes on.
+func (e *engine) onCallErrorAck(ack *waBinary.Node, errCode string) {
+	ag := ack.AttrGetter()
+	ackID := ag.String("id")
+	callID := ""
+	errorAttrs := map[string]any{}
+	if en := findChild(ack, "error"); en != nil {
+		callID = en.AttrGetter().String("call-id")
+		for k, v := range en.Attrs {
+			errorAttrs[k] = fmt.Sprint(v)
+		}
+	}
+	kind := ""
+	e.mu.Lock()
+	if callID == "" {
+		for id, m := range e.calls {
+			if _, ok := m.sentStanzas[ackID]; ok {
+				callID = id
+				break
+			}
+		}
+	}
+	if m := e.calls[callID]; m != nil {
+		kind = m.sentStanzas[ackID]
+	}
+	e.mu.Unlock()
+	event := e.c.log.Warn().
+		Str("call_id", callID).
+		Str("error_code", errCode).
+		Str("ack_id", ackID).
+		Str("stanza", kind).
+		Interface("error_attrs", errorAttrs)
+	e.c.diag.Emit("meta", map[string]any{
+		"event": "server_error_ack", "call_id": callID, "error_code": errCode,
+		"ack_id": ackID, "stanza": kind, "error_attrs": errorAttrs,
+	})
+	if kind != "" && !essentialCallStanzas[kind] {
+		event.Msg("server rejected a non-essential call stanza; call continues")
+		return
+	}
+	event.Msg("call rejected by server")
+	e.finishCall(callID, "server:"+errCode)
 }
 
 // onCallRaw sees every raw <call> node before whatsmeow processes it. It fires the

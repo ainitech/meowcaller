@@ -150,8 +150,8 @@ func TestAnswerAfterCallerMuteSendsTheAcceptAtOnce(t *testing.T) {
 	if err := eng.answer(call, AnswerOptions{}); err != nil {
 		t.Fatalf("answer: %v", err)
 	}
-	if len(sent) != 1 {
-		t.Fatalf("sent %d stanzas, want the accept right away since the caller's mute_v2 is already here", len(sent))
+	if len(sent) != 2 {
+		t.Fatalf("sent %d stanzas, want the accept (then its mute_v2) right away since the caller's mute_v2 is already here", len(sent))
 	}
 	action := sent[0].Content.([]waBinary.Node)
 	if len(action) != 1 || action[0].Tag != "accept" {
@@ -173,8 +173,8 @@ func TestAnswerBeforeCallerMuteWaitsForIt(t *testing.T) {
 		t.Fatal("before the caller's mute_v2 the accept must stay deferred")
 	}
 	eng.sendAccept(call.id, peerJID(), creatorJID())
-	if sends != 1 {
-		t.Fatalf("the deferred accept must go out on the mute_v2 path, sent %d", sends)
+	if sends != 2 {
+		t.Fatalf("the deferred accept and its mute_v2 must go out on the mute_v2 path, sent %d", sends)
 	}
 }
 
@@ -207,5 +207,66 @@ func TestPreAcceptIsIdempotentAndInboundOnly(t *testing.T) {
 	eng3.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
 	if err := call3.PreAccept(); err == nil {
 		t.Fatal("an outgoing call must refuse PreAccept")
+	}
+}
+
+func errorAck(ackID, callID, code string) *waBinary.Node {
+	return &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "id": ackID, "error": code}, Content: []waBinary.Node{{
+		Tag: "error", Attrs: waBinary.Attrs{"code": code, "call-id": callID},
+	}}}
+}
+
+func TestErrorAckOnNonEssentialStanzaKeepsTheCall(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	eng.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
+	m := eng.calls[call.id]
+	m.noteSentStanza("rl-1", "relaylatency")
+	m.noteSentStanza("mute-1", "mute_v2")
+	m.noteSentStanza("acc-1", "accept")
+
+	eng.onCallAck(errorAck("rl-1", call.id, "500"))
+	if eng.lookup(call.id) == nil {
+		t.Fatal("a 500 on our relaylatency must not end the call")
+	}
+	eng.onCallAck(errorAck("mute-1", "", "500"))
+	if eng.lookup(call.id) == nil {
+		t.Fatal("a 500 on our mute_v2, even without call-id, must not end the call")
+	}
+	eng.onCallAck(errorAck("acc-1", call.id, "500"))
+	if eng.lookup(call.id) != nil {
+		t.Fatal("a 500 on the accept ends the call")
+	}
+}
+
+func TestErrorAckOnUnknownStanzaStillEndsTheCall(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	eng.onCallAck(errorAck("whatever", call.id, "500"))
+	if eng.lookup(call.id) != nil {
+		t.Fatal("an error ack we cannot attribute keeps the previous teardown behaviour")
+	}
+}
+
+func TestSendAcceptIsFollowedByMuteV2(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	eng.calls[call.id].acceptPending = true
+	eng.sendAccept(call.id, peerJID(), creatorJID())
+	if len(sent) != 2 {
+		t.Fatalf("sent %d stanzas, want accept then mute_v2", len(sent))
+	}
+	tags := []string{sent[0].Content.([]waBinary.Node)[0].Tag, sent[1].Content.([]waBinary.Node)[0].Tag}
+	if tags[0] != "accept" || tags[1] != "mute_v2" {
+		t.Fatalf("stanza tags = %v, want [accept mute_v2]", tags)
+	}
+	if state := sent[1].Content.([]waBinary.Node)[0].AttrGetter().String("mute-state"); state != "0" {
+		t.Fatalf("mute-state = %q, want 0", state)
+	}
+	m := eng.calls[call.id]
+	if m.sentStanzas[sent[0].AttrGetter().String("id")] != "accept" || m.sentStanzas[sent[1].AttrGetter().String("id")] != "mute_v2" {
+		t.Fatalf("sent stanza ids not tracked: %v", m.sentStanzas)
 	}
 }
