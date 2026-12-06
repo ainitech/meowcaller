@@ -1010,19 +1010,36 @@ func preferQualifiedPeer(current string, signaled types.JID) string {
 	return signaled.String()
 }
 
-// onReject tears down an outgoing call when the peer declines it.
+// onReject handles a <reject>. On an inbound call a reject from another device of this
+// account (a hosted business device declines every call it is not meant to answer, a
+// companion the user dismissed) only says that endpoint declined: the offer keeps ringing
+// here until an accept, the caller's terminate or the timeout, so the Call stays
+// answerable. Our own reject, and any reject on an outgoing call, end the call as before.
 func (e *engine) onReject(ev *events.CallReject) {
 	m := e.lookup(ev.CallID)
 	if m == nil {
 		return
 	}
+	final := true
+	if m.direction == CallDirectionIncoming && e.c.isOwnAccountJID(ev.From) && !e.c.isSelfDevice(ev.From) {
+		final = false
+	}
+	event := &CallRejectEvent{CallID: ev.CallID, From: ev.From, Device: rejectDeviceLabel(ev.From), Final: final}
 	e.c.log.Info().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
-		Msg("peer rejected call")
+		Str("device", event.Device).
+		Bool("final", final).
+		Msg("call reject received")
 	e.c.diag.Emit("meta", map[string]any{
-		"event": "peer_reject", "call_id": ev.CallID, "from": ev.From.String(),
+		"event": "peer_reject", "call_id": ev.CallID, "from": ev.From.String(), "device": event.Device, "final": final,
 	})
+	if fn := e.c.callRejectHandler(); fn != nil {
+		fn(event)
+	}
+	if !final {
+		return
+	}
 	e.finishCall(ev.CallID, "rejected")
 }
 

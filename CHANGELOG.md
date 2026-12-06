@@ -7,6 +7,19 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/reject — `implemented`
+
+- A `<reject>` on an inbound call from another device of this account (the
+  hosted business device of a Cloud API coexistence setup declines every call
+  within milliseconds of the offer; a companion the user dismissed) no longer
+  ends the Call: in multi-device WhatsApp each paired device is its own
+  endpoint, and the offer keeps ringing here until an accept, the caller's
+  terminate or the timeout. `Call.Answer` therefore no longer fails with
+  "unknown call" after such a reject. Our own reject and any reject on an
+  outgoing call end the call as before. New `Client.OnCallReject` delivers a
+  `CallRejectEvent{CallID, From, Device, Final}` for every reject, with
+  Device "hosted", "primary" or "companion".
+
 ### media/relay-downlink-watchdog — `implemented`
 
 - An accepted 1:1 call whose relay leg stops delivering the peer while its

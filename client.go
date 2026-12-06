@@ -30,6 +30,18 @@ type Client struct {
 
 	mu             sync.Mutex
 	onIncomingCall func(*Call)
+	onCallReject   func(*CallRejectEvent)
+}
+
+// CallRejectEvent reports a <reject> received for a call. In multi-device WhatsApp every
+// paired device is its own endpoint: a reject from one device means that endpoint declined,
+// not that the call ended. Final says whether the Call was ended by this reject.
+type CallRejectEvent struct {
+	CallID string
+	From   types.JID
+	// Device is "hosted" for a @hosted.lid device, "primary" for device 0, else "companion".
+	Device string
+	Final  bool
 }
 
 // VideoCapabilities declares the video capture surface advertised on the <video> child of
@@ -235,6 +247,59 @@ func (c *Client) OnIncomingCall(fn func(*Call)) {
 	c.mu.Lock()
 	c.onIncomingCall = fn
 	c.mu.Unlock()
+}
+
+// OnCallReject registers the listener fired for every <reject> received on a known call,
+// final or not. Only the most recently registered listener is used.
+func (c *Client) OnCallReject(fn func(*CallRejectEvent)) {
+	c.mu.Lock()
+	c.onCallReject = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) callRejectHandler() func(*CallRejectEvent) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.onCallReject
+}
+
+// isOwnAccountJID reports whether jid belongs to this account: any of its devices, on the
+// phone-number or LID namespace, the hosted business device included.
+func (c *Client) isOwnAccountJID(jid types.JID) bool {
+	if c.ownGroupJIDs == nil || jid.IsEmpty() {
+		return false
+	}
+	for _, own := range c.ownGroupJIDs() {
+		if !own.IsEmpty() && own.User == jid.User {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelfDevice reports whether jid is this very client, device included.
+func (c *Client) isSelfDevice(jid types.JID) bool {
+	if c.ownGroupJIDs == nil || jid.IsEmpty() {
+		return false
+	}
+	for _, own := range c.ownGroupJIDs() {
+		if !own.IsEmpty() && own.User == jid.User && own.Device == jid.Device && own.Server == jid.Server {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectDeviceLabel names the kind of device a <reject> came from.
+func rejectDeviceLabel(jid types.JID) string {
+	switch {
+	case strings.Contains(strings.ToLower(jid.Server), "hosted"):
+		return "hosted"
+	case jid.Device == 0:
+		return "primary"
+	default:
+		return "companion"
+	}
 }
 
 // incomingCallHandler returns the registered inbound-call listener, or nil.
