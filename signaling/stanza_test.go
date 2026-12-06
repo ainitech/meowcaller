@@ -217,3 +217,26 @@ func TestAcceptNetMediumMatchesTheOffer(t *testing.T) {
 		t.Fatalf("accept net medium = %q, want 3", medium)
 	}
 }
+
+func TestAcceptEchoesTheCallKeyAndDeviceIdentity(t *testing.T) {
+	peer, creator := peerJID(), creatorJID()
+	accept := BuildAccept(&AcceptParams{
+		CallID: "CID", To: peer, CallCreator: creator, AudioRates: []string{"16000"},
+		DeviceKey:      &OfferDeviceKey{DeviceJid: peer, Ciphertext: []byte{9, 9, 9}, EncType: "pkmsg"},
+		DeviceIdentity: []byte{7},
+	})
+	want := []string{"audio", "net", "enc", "encopt", "device-identity"}
+	if got := childTags(t, accept); !eqTags(got, want) {
+		t.Fatalf("accept tags = %v, want %v", got, want)
+	}
+	enc, _ := getChild(t, contentNodes(t, accept)[0], "enc")
+	for attr, wantValue := range map[string]string{"v": "2", "type": "pkmsg", "count": "0"} {
+		if got, _ := attrString(enc, attr); got != wantValue {
+			t.Errorf("enc %s = %q, want %q", attr, got, wantValue)
+		}
+	}
+	plain := BuildAccept(&AcceptParams{CallID: "CID", To: peer, CallCreator: creator, AudioRates: []string{"16000"}})
+	if got := childTags(t, plain); !eqTags(got, []string{"audio", "net", "encopt"}) {
+		t.Fatalf("accept without a key = %v, want no enc or device-identity", got)
+	}
+}

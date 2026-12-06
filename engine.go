@@ -774,9 +774,10 @@ func (e *engine) answer(c *Call, opts AnswerOptions) error {
 	return nil
 }
 
-// sendAccept sends the callee <accept> (once): a single audio rate and no
-// capability (capability+both-rates fails). The WA Web metadata (abtest bucket list) is
-// left out, as the callee trace that connects on a Cloud API coexistence number has none.
+// sendAccept sends the callee <accept> (once): a single audio rate, the callKey echoed
+// back encrypted for the caller's device, and no capability (capability+both-rates fails).
+// The WA Web metadata (abtest bucket list) is left out, as the callee trace that connects
+// on a Cloud API coexistence number has none.
 func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	e.mu.Lock()
 	m := e.calls[callID]
@@ -786,14 +787,44 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	}
 	isVideo := m.localVideo || m.remoteVideo
 	videoCaps := m.videoCaps
+	callKey := append([]byte(nil), m.callKey...)
 	m.acceptPending = false
 	e.mu.Unlock()
 
+	// Echo the callKey to the caller's device, encrypted as in the offer: the server
+	// refused an accept without it with error 500 on a Cloud API coexistence number.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/main/internal/voip/signaling/signaling_build.go
+	var deviceKey *signaling.OfferDeviceKey
+	var deviceIdentity []byte
+	if e.c.wa != nil && len(callKey) > 0 {
+		target := to
+		if target.IsEmpty() {
+			target = creator
+		}
+		ciphertext, encType, needIdentity, err := encryptCallKeyForDevice(context.Background(), e.c.wa, target, callKey)
+		switch {
+		case err != nil:
+			// The accept still goes out, without the echo, rather than never.
+			e.c.log.Warn().Err(err).Str("call_id", callID).Msg("accept: encrypting the callKey echo failed; sending without it")
+		default:
+			deviceKey = &signaling.OfferDeviceKey{DeviceJid: target, Ciphertext: ciphertext, EncType: encType}
+			if needIdentity {
+				deviceIdentity, err = proto.Marshal(e.c.wa.Store.Account)
+				if err != nil {
+					e.c.log.Warn().Err(err).Str("call_id", callID).Msg("accept: marshal device identity failed; sending without it")
+					deviceIdentity = nil
+				}
+			}
+		}
+	}
+
 	accept := signaling.BuildAccept(&signaling.AcceptParams{
 		CallID: callID, To: to, CallCreator: creator,
-		AudioRates: []string{"16000"},
-		Video:      isVideo,
-		VideoCaps:  videoCaps,
+		AudioRates:     []string{"16000"},
+		Video:          isVideo,
+		VideoCaps:      videoCaps,
+		DeviceKey:      deviceKey,
+		DeviceIdentity: deviceIdentity,
 	})
 	acceptID := e.nextRequestID()
 	accept.Attrs["id"] = acceptID

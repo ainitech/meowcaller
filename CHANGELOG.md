@@ -7,6 +7,18 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/accept — `implemented`
+
+- The callee `<accept>` now echoes the callKey back to the caller's device as
+  `<enc v="2" type="pkmsg|msg" count="0">`, encrypted with the same Signal
+  session path the outbound offer uses, placed between `net` and `encopt`,
+  with our `<device-identity>` appended when the session is new (pkmsg). The
+  consumer's diagnostics still showed error 500 on the accept after the timing
+  change; this is the last difference to the callee trace that connects on a
+  Cloud API coexistence number. Directed change; live retest pending. zapo
+  had measured the opposite (an `<enc>` in the accept discarded by the
+  server); the live trace supersedes that reading if the retest connects.
+
 ### signaling/answer — `implemented`
 
 - `Call.Answer` now sends the `<accept>` immediately, never waiting for the

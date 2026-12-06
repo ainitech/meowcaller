@@ -125,10 +125,14 @@ type AcceptParams struct {
 	Video        bool           // true = advertise <video> (video call)
 	// VideoCaps overrides the <video> capability attributes; nil keeps the defaults.
 	VideoCaps *VideoCapabilities
+	// DeviceKey is the callKey echoed back to the caller, encrypted for its device; nil = absent.
+	DeviceKey *OfferDeviceKey
+	// DeviceIdentity is our signed device identity, required with a pkmsg DeviceKey; nil = absent.
+	DeviceIdentity []byte
 }
 
-// BuildAccept builds <accept>: audio → [video] → [te priority=2] → net medium=3 → encopt →
-// [capability] → [metadata] → [rte] → [voip_settings].
+// BuildAccept builds <accept>: audio → [video] → [te priority=2] → net medium=3 → [enc] →
+// encopt → [capability] → [metadata] → [rte] → [voip_settings] → [device-identity].
 func BuildAccept(p *AcceptParams, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L124-L162
 	lg := pickLog(log)
@@ -155,6 +159,12 @@ func BuildAccept(p *AcceptParams, log ...zerolog.Logger) waBinary.Node {
 	// the callee trace that connects on a Cloud API coexistence number sends 3.
 	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/main/internal/voip/signaling/signaling_build.go
 	children = append(children, waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "3"}})
+	// The callee echoes the callKey, encrypted for the caller's device, as the callee trace
+	// that connects on a Cloud API coexistence number does.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/main/internal/voip/signaling/signaling_build.go
+	if p.DeviceKey != nil {
+		children = append(children, encNode(*p.DeviceKey))
+	}
 	children = append(children, waBinary.Node{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}})
 	if p.Capability != nil {
 		children = append(children, waBinary.Node{Tag: "capability", Attrs: waBinary.Attrs{"ver": "1"}, Content: p.Capability})
@@ -167,6 +177,9 @@ func BuildAccept(p *AcceptParams, log ...zerolog.Logger) waBinary.Node {
 	}
 	if p.VoipSettings != nil {
 		children = append(children, waBinary.Node{Tag: "voip_settings", Attrs: waBinary.Attrs{"uncompressed": "1"}, Content: p.VoipSettings})
+	}
+	if p.DeviceIdentity != nil {
+		children = append(children, waBinary.Node{Tag: "device-identity", Content: p.DeviceIdentity})
 	}
 	return callWrap(p.To, nil, offerAction("accept", p.CallID, p.CallCreator, children))
 }
