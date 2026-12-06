@@ -270,3 +270,20 @@ func TestSendAcceptIsFollowedByMuteV2(t *testing.T) {
 		t.Fatalf("sent stanza ids not tracked: %v", m.sentStanzas)
 	}
 }
+
+func TestSendAcceptCarriesNoMetadata(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	eng.calls[call.id].acceptPending = true
+	eng.sendAccept(call.id, peerJID(), creatorJID())
+	accept := sent[0].Content.([]waBinary.Node)[0]
+	for _, child := range accept.GetChildren() {
+		if child.Tag == "metadata" {
+			t.Fatal("accept must not carry the WA Web metadata child")
+		}
+	}
+}

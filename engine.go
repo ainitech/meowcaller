@@ -776,8 +776,9 @@ func (e *engine) answer(c *Call, opts AnswerOptions) error {
 	return nil
 }
 
-// sendAccept sends the deferred callee <accept> (once), in the WA-Web format (metadata +
-// single rate — the peer keeps the call alive with this; capability+both-rates fails).
+// sendAccept sends the deferred callee <accept> (once): a single audio rate and no
+// capability (capability+both-rates fails). The WA Web metadata (abtest bucket list) is
+// left out, as the callee trace that connects on a Cloud API coexistence number has none.
 func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	e.mu.Lock()
 	m := e.calls[callID]
@@ -793,7 +794,6 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	accept := signaling.BuildAccept(&signaling.AcceptParams{
 		CallID: callID, To: to, CallCreator: creator,
 		AudioRates: []string{"16000"},
-		Metadata:   waBinary.Attrs{"peer_abtest_bucket_id_list": "125208,94276"},
 		Video:      isVideo,
 		VideoCaps:  videoCaps,
 	})
