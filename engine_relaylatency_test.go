@@ -288,3 +288,47 @@ func TestSendAcceptCarriesNoMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaRelayEndpointOrderAndNext(t *testing.T) {
+	rd := parseRelayData(relayNodeForLatencyTest())
+	if order := mediaRelayEndpointOrder(rd, true); len(order) != 2 || order[0] != 0 || order[1] != 1 {
+		t.Fatalf("inbound order = %v, want the FNA relay first then the outbound candidate", order)
+	}
+	if order := mediaRelayEndpointOrder(rd, false); len(order) != 2 || order[0] != 1 || order[1] != 0 {
+		t.Fatalf("outbound order = %v, want the auth_token_id relay first", order)
+	}
+	tried := map[int]bool{0: true}
+	ep, idx := nextMediaRelayEndpoint(rd, true, tried)
+	if ep == nil || idx != 1 || ep.relayName != "sao2c01" {
+		t.Fatalf("next = (%v, %d), want sao2c01 at index 1", ep, idx)
+	}
+	if ep, idx := nextMediaRelayEndpoint(rd, true, tried); ep != nil || idx != -1 {
+		t.Fatalf("exhausted list must yield nil, got (%v, %d)", ep, idx)
+	}
+	if mediaRelayEndpointOrder(nil, true) != nil {
+		t.Fatal("nil relay data has no order")
+	}
+}
+
+func TestTerminateCallEndsWithTheGivenReason(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	var reason string
+	call.OnEnd(func(r string) { reason = r })
+	if err := eng.terminateCall(call, EndReasonDownlinkTimeout); err != nil {
+		t.Fatalf("terminate: %v", err)
+	}
+	if reason != EndReasonDownlinkTimeout {
+		t.Fatalf("OnEnd reason = %q, want %q", reason, EndReasonDownlinkTimeout)
+	}
+	if len(sent) != 1 || sent[0].Content.([]waBinary.Node)[0].Tag != "terminate" {
+		t.Fatalf("stanzas = %+v, want one <terminate>", sent)
+	}
+	if eng.lookup(call.id) != nil {
+		t.Fatal("the call must be gone")
+	}
+}

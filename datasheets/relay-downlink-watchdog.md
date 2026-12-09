@@ -58,6 +58,21 @@ notePeerMedia(): void { this.stalledSince = null; this.reallocated = false }
 - Go: `redialPort(advertised, attempt)` flips on odd attempts and returns to the advertised
   port on even ones; `flipRelayPort` only swaps 3478 and 3480.
 
+## Endpoint switch (v0.0.19)
+
+- A relay that delivers no downlink on either port is abandoned for the next endpoint of
+  the `<te2>` list (`mediaRelayEndpointOrder`: FNA first on inbound, then outbound
+  candidates, then any non-FNA, then the rest). The switch opens a new leg to that relay's
+  advertised address, sends an allocate signed with that relay's token
+  (`buildRelayAllocate`), re-points the keepalive (`groupRelayAllocateState.Replace`) and
+  swaps the leg under the link; SRTP state is untouched. The watchdog resets for the new
+  relay.
+- Timeline per relay: stall marker 5 s, redial other port 10 s, marker 15 s, redial
+  advertised port 25 s, marker 30 s, switch 35 s. Exhausted list: terminate with
+  `downlink_timeout_all_relays`.
+- Not in zapo, which follows the peer across legs of the same relay set; this extends it
+  for accounts whose first relay forwards nothing on either port.
+
 ## Deviations
 
 - "Re-allocate" is a log and diag marker only: meowcaller's keepalive already re-sends the

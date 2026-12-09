@@ -154,27 +154,11 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 	}
 	log.Info().Str("relay_name", ep.relayName).Msg("relay DataChannel open")
 
-	if int(ep.tokenID) >= len(rd.relayTokens) || rd.relayTokens[ep.tokenID] == nil {
+	allocate, tx, err := e.buildRelayAllocate(rd, ep, streamSsrcs, log)
+	if err != nil {
 		ch.Close()
-		return nil, nil, fmt.Errorf("no relay token #%d", ep.tokenID)
+		return nil, nil, err
 	}
-	if len(rd.relayKeyASCII) == 0 {
-		ch.Close()
-		return nil, nil, fmt.Errorf("relay has no <key>")
-	}
-	e.c.diag.Emit("relay", map[string]any{
-		"event": "keying", "token_id": ep.tokenID, "token_count": len(rd.relayTokens),
-		"relay_key_bytes": len(rd.relayKeyASCII),
-		"token_bytes":     len(rd.relayTokens[ep.tokenID]),
-	})
-	endpointXor, ok := stun.EncodeXorRelayEndpoint(ep.addresses[0].ipv4, ep.addresses[0].port, log)
-	if !ok {
-		ch.Close()
-		return nil, nil, fmt.Errorf("bad endpoint XOR")
-	}
-	var tx [12]byte
-	_, _ = rand.Read(tx[:])
-	allocate := stun.BuildWasmStunAllocateRequestWithStreamSsrcs(tx, rd.relayTokens[ep.tokenID], endpointXor, streamSsrcs, rd.relayKeyASCII, log)
 	if _, err := ch.Send(allocate); err != nil {
 		ch.Close()
 		return nil, nil, fmt.Errorf("allocate send: %w", err)
@@ -186,6 +170,29 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 		"stream_ssrcs": streamSsrcs,
 	})
 	return ch, allocate, nil
+}
+
+// buildRelayAllocate builds the STUN allocate for ep: its token, the XOR of its advertised
+// address, our stream SSRCs and the relay key.
+func (e *engine) buildRelayAllocate(rd *relayData, ep *relayEndpoint, streamSsrcs [9]uint32, log zerolog.Logger) ([]byte, [12]byte, error) {
+	var tx [12]byte
+	if int(ep.tokenID) >= len(rd.relayTokens) || rd.relayTokens[ep.tokenID] == nil {
+		return nil, tx, fmt.Errorf("no relay token #%d", ep.tokenID)
+	}
+	if len(rd.relayKeyASCII) == 0 {
+		return nil, tx, fmt.Errorf("relay has no <key>")
+	}
+	e.c.diag.Emit("relay", map[string]any{
+		"event": "keying", "relay_name": ep.relayName, "token_id": ep.tokenID, "token_count": len(rd.relayTokens),
+		"relay_key_bytes": len(rd.relayKeyASCII),
+		"token_bytes":     len(rd.relayTokens[ep.tokenID]),
+	})
+	endpointXor, ok := stun.EncodeXorRelayEndpoint(ep.addresses[0].ipv4, ep.addresses[0].port, log)
+	if !ok {
+		return nil, tx, fmt.Errorf("bad endpoint XOR")
+	}
+	_, _ = rand.Read(tx[:])
+	return stun.BuildWasmStunAllocateRequestWithStreamSsrcs(tx, rd.relayTokens[ep.tokenID], endpointXor, streamSsrcs, rd.relayKeyASCII, log), tx, nil
 }
 
 // callAccepted reports whether the peer is on the call: the caller's accept arrived, or on
@@ -240,9 +247,8 @@ func redialPort(advertised uint16, attempt int) uint16 {
 // redialRelay opens a fresh leg to the relay this call dials, on the port redialPort picks
 // for this attempt, sends the current allocate and a ping on it, and swaps it under the
 // link; the SRTP sessions are untouched.
-func (e *engine) redialRelay(ctx context.Context, callID string, rd *relayData, inbound bool, link *relayLink, allocateState *groupRelayAllocateState, attempt int, log zerolog.Logger) {
+func (e *engine) redialRelay(ctx context.Context, callID string, ep *relayEndpoint, link *relayLink, allocateState *groupRelayAllocateState, attempt int, log zerolog.Logger) {
 	// Source of truth: https://github.com/vinikjkkj/zapo/blob/bceb268c846763a2cd0b494da830a54aacdc3818/packages/voip-media/src/relay/WaSctpRelay.ts#L638-L655
-	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
 		return
 	}
@@ -275,6 +281,52 @@ func (e *engine) redialRelay(ctx context.Context, callID string, rd *relayData, 
 	_, _ = leg.Send(ping[:])
 	link.swap(leg)
 	log.Info().Str("call_id", callID).Str("relay_name", ep.relayName).Int("attempt", attempt).Str("relay_addr", addr.String()).Msg("relay redialled; media continues on the new leg")
+}
+
+// switchRelayEndpoint moves the call to the next relay endpoint that was not tried yet:
+// a fresh leg, a fresh allocate with that relay's token, the keepalive re-pointed at it,
+// and the leg swapped under the link. It returns false when no endpoint is left or the new
+// one could not be opened.
+func (e *engine) switchRelayEndpoint(ctx context.Context, callID string, rd *relayData, inbound bool, tried map[int]bool, link *relayLink, allocateState *groupRelayAllocateState, streamSsrcs [9]uint32, log zerolog.Logger) (*relayEndpoint, bool) {
+	for {
+		ep, idx := nextMediaRelayEndpoint(rd, inbound, tried)
+		if ep == nil {
+			log.Error().Str("call_id", callID).Int("endpoints", len(rd.endpoints)).Msg("downlink stalled on every relay endpoint; ending the call")
+			e.c.diag.Emit("relay", map[string]any{"event": "all_endpoints_exhausted", "call_id": callID, "endpoints": len(rd.endpoints)})
+			return nil, false
+		}
+		addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
+		log.Warn().Str("call_id", callID).Str("relay_name", ep.relayName).Str("relay_addr", addr.String()).Int("endpoint_index", idx).
+			Msg("downlink still stalled after both ports; switching to the next relay endpoint")
+		e.c.diag.Emit("relay", map[string]any{
+			"event": "endpoint_switch", "call_id": callID, "relay_name": ep.relayName,
+			"relay_addr": addr.String(), "endpoint_index": idx, "token_id": ep.tokenID,
+		})
+		allocate, tx, err := e.buildRelayAllocate(rd, ep, streamSsrcs, log)
+		if err != nil {
+			log.Warn().Err(err).Str("call_id", callID).Str("relay_name", ep.relayName).Msg("endpoint switch: allocate could not be built; trying the next endpoint")
+			continue
+		}
+		leg, err := dialRelayChannel(ctx, addr, log)
+		if err != nil {
+			log.Warn().Err(err).Str("call_id", callID).Str("relay_name", ep.relayName).Msg("endpoint switch: dial failed; trying the next endpoint")
+			continue
+		}
+		if _, err := leg.Send(allocate); err != nil {
+			log.Warn().Err(err).Str("call_id", callID).Str("relay_name", ep.relayName).Msg("endpoint switch: allocate send failed; trying the next endpoint")
+			_ = leg.Close()
+			continue
+		}
+		var ptx [12]byte
+		_, _ = rand.Read(ptx[:])
+		ping := stun.BuildWhatsappPing(ptx, log)
+		_, _ = leg.Send(ping[:])
+		allocateState.Replace(allocate, rd.relayKeyASCII)
+		link.swap(leg)
+		e.c.diag.Emit("stun", map[string]any{"event": "allocate_sent", "bytes": len(allocate), "tx_id_hex": hex.EncodeToString(tx[:]), "relay_name": ep.relayName})
+		log.Info().Str("call_id", callID).Str("relay_name", ep.relayName).Str("relay_addr", addr.String()).Msg("switched to the next relay endpoint; media continues on the new leg")
+		return ep, true
+	}
 }
 
 // runMedia runs the per-frame media loop over the relay DataChannel: the Player's frames
@@ -322,7 +374,13 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	}
 	ch := newRelayLink(leg)
 	var watchdog downlinkWatchdog
-	var redialInFlight atomic.Bool
+	var relayOpInFlight atomic.Bool
+	var currentEndpoint atomic.Pointer[relayEndpoint]
+	triedEndpoints := map[int]bool{}
+	if order := mediaRelayEndpointOrder(rd, inbound); len(order) > 0 {
+		triedEndpoints[order[0]] = true
+		currentEndpoint.Store(&rd.endpoints[order[0]])
+	}
 	defer ch.Close()
 	allocateState := newGroupRelayAllocateStateWithHBHFEC(
 		allocate,
@@ -660,12 +718,29 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					e.c.diag.Emit("relay", map[string]any{"event": "downlink_stalled", "call_id": callID})
 				case downlinkRedial:
 					// The dial can block for the DTLS timeout; the keepalive must keep feeding
-					// the current leg meanwhile, and one redial at a time is enough.
-					if redialInFlight.CompareAndSwap(false, true) {
+					// the current leg meanwhile, and one relay operation at a time is enough.
+					if relayOpInFlight.CompareAndSwap(false, true) {
 						go func(attempt int) {
-							defer redialInFlight.Store(false)
-							e.redialRelay(ctx, callID, rd, inbound, ch, allocateState, attempt, log)
+							defer relayOpInFlight.Store(false)
+							e.redialRelay(ctx, callID, currentEndpoint.Load(), ch, allocateState, attempt, log)
 						}(attempt)
+					}
+				case downlinkSwitchEndpoint:
+					if relayOpInFlight.CompareAndSwap(false, true) {
+						go func() {
+							defer relayOpInFlight.Store(false)
+							ep, ok := e.switchRelayEndpoint(ctx, callID, rd, inbound, triedEndpoints, ch, allocateState, streamSsrcs, log)
+							if !ok {
+								if call != nil {
+									if err := e.terminateCall(call, EndReasonDownlinkTimeout); err != nil {
+										log.Warn().Err(err).Str("call_id", callID).Msg("terminate after exhausting relay endpoints failed")
+									}
+								}
+								return
+							}
+							currentEndpoint.Store(ep)
+							watchdog.reset()
+						}()
 					}
 				}
 			}

@@ -9,6 +9,19 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ### media/relay-downlink-watchdog — `implemented`
 
+- After both ports of a relay were redialled without the peer's media (10 s
+  after the second redial, 35 s into the stall), the call now moves to the
+  next relay endpoint of the `<te2>` list in dial preference, with a fresh leg
+  and a fresh allocate signed with that relay's token; the keepalive follows
+  the new allocate and the watchdog starts over for the new relay. When every
+  endpoint was tried, the call ends with `OnEnd` reason
+  `downlink_timeout_all_relays` (`EndReasonDownlinkTimeout`) and a
+  `<terminate>` to the peer, instead of hanging silent. Diag: `endpoint_switch`
+  and `all_endpoints_exhausted`. Calls whose downlink flows never enter this
+  path.
+
+### media/relay-downlink-watchdog — `implemented`
+
 - A stalled downlink is now first retried on the other web-client port of the
   same relay: WhatsApp Web names 3478 `FAUX_WEB_CLIENT_RELAY_PORT` (handshake
   and uplink accepted, downlink never forwarded) and 3480

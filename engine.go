@@ -873,6 +873,11 @@ func (e *engine) reject(c *Call) error {
 
 // hangup ends a call (either direction) and tears down its media.
 func (e *engine) hangup(c *Call) error {
+	return e.terminateCall(c, "hangup")
+}
+
+// terminateCall ends the call locally with reason and tells the peer with a <terminate>.
+func (e *engine) terminateCall(c *Call, reason string) error {
 	m := e.lookup(c.id)
 	to, creator := c.peer, c.peer
 	if m != nil {
@@ -880,7 +885,7 @@ func (e *engine) hangup(c *Call) error {
 	}
 	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: c.id, To: to, CallCreator: creator})
 	term.Attrs["id"] = e.nextCallNodeID()
-	e.finishCall(c.id, "hangup")
+	e.finishCall(c.id, reason)
 	if err := e.transmitCallNode(context.Background(), term); err != nil {
 		return fmt.Errorf("send terminate: %w", err)
 	}
@@ -1940,25 +1945,53 @@ func parseRelayData(node *waBinary.Node) *relayData {
 // FNA-marked relay, so we must allocate on that same relay or the relay never bridges the
 // peer's media (the callee connects but hears nothing).
 func getMediaRelayEndpoint(rd *relayData, inbound bool) *relayEndpoint {
-	if inbound {
+	order := mediaRelayEndpointOrder(rd, inbound)
+	if len(order) == 0 {
+		return nil
+	}
+	return &rd.endpoints[order[0]]
+}
+
+// mediaRelayEndpointOrder lists the relay endpoints in dial preference: the FNA relay first
+// on an inbound call, then outbound candidates (non-FNA, auth_token_id != 0), then any
+// non-FNA, then the rest. Each index appears once.
+func mediaRelayEndpointOrder(rd *relayData, inbound bool) []int {
+	if rd == nil {
+		return nil
+	}
+	seen := make(map[int]bool, len(rd.endpoints))
+	order := make([]int, 0, len(rd.endpoints))
+	add := func(keep func(*relayEndpoint) bool) {
 		for i := range rd.endpoints {
-			if e := &rd.endpoints[i]; e.isFNA {
-				return e
+			if !seen[i] && keep(&rd.endpoints[i]) {
+				seen[i] = true
+				order = append(order, i)
 			}
 		}
 	}
-	for i := range rd.endpoints {
-		if e := &rd.endpoints[i]; !e.isFNA && e.authTokenID != 0 {
-			return e
+	if inbound {
+		add(func(e *relayEndpoint) bool { return e.isFNA })
+	}
+	add(func(e *relayEndpoint) bool { return !e.isFNA && e.authTokenID != 0 })
+	add(func(e *relayEndpoint) bool { return !e.isFNA })
+	add(func(*relayEndpoint) bool { return true })
+	return order
+}
+
+// nextMediaRelayEndpoint is the next endpoint in dial preference that has not been tried
+// on this call and carries a dialable address and a token we hold; it marks it tried.
+// nil and -1 once every endpoint was tried.
+func nextMediaRelayEndpoint(rd *relayData, inbound bool, tried map[int]bool) (*relayEndpoint, int) {
+	for _, i := range mediaRelayEndpointOrder(rd, inbound) {
+		if tried[i] {
+			continue
 		}
-	}
-	for i := range rd.endpoints {
-		if e := &rd.endpoints[i]; !e.isFNA {
-			return e
+		tried[i] = true
+		ep := &rd.endpoints[i]
+		if len(ep.addresses) == 0 || int(ep.tokenID) >= len(rd.relayTokens) || rd.relayTokens[ep.tokenID] == nil {
+			continue
 		}
+		return ep, i
 	}
-	if len(rd.endpoints) > 0 {
-		return &rd.endpoints[0]
-	}
-	return nil
+	return nil, -1
 }

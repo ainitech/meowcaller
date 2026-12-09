@@ -23,29 +23,41 @@ func TestDownlinkWatchdogSchedule(t *testing.T) {
 		t.Fatal("re-allocate fires once; the redial waits")
 	}
 	if a, n := tickAt(10 * time.Second); a != downlinkRedial || n != 1 {
-		t.Fatalf("first redial at 10 s, got (%v, %d)", a, n)
+		t.Fatalf("first redial (other port) at 10 s, got (%v, %d)", a, n)
 	}
 	// The stall clock restarts at the redial: re-allocate at +5 s, second redial at +15 s.
 	if a, _ := tickAt(15 * time.Second); a != downlinkReallocate {
 		t.Fatal("re-allocate again 5 s after the first redial")
 	}
-	if a, _ := tickAt(24 * time.Second); a != downlinkNone {
-		t.Fatal("second redial waits 5 + 10 s")
-	}
 	if a, n := tickAt(25 * time.Second); a != downlinkRedial || n != 2 {
-		t.Fatalf("second redial at 25 s, got (%v, %d)", a, n)
+		t.Fatalf("second redial (advertised port) at 25 s, got (%v, %d)", a, n)
 	}
 	if a, _ := tickAt(30 * time.Second); a != downlinkReallocate {
 		t.Fatal("re-allocate again after the second redial")
 	}
-	if a, n := tickAt(50 * time.Second); a != downlinkRedial || n != 3 {
-		t.Fatalf("third redial at 25 + 5 + 20 s, got (%v, %d)", a, n)
+	if a, _ := tickAt(34 * time.Second); a != downlinkNone {
+		t.Fatal("the endpoint switch waits 10 s after the last redial")
+	}
+	if a, _ := tickAt(35 * time.Second); a != downlinkSwitchEndpoint {
+		t.Fatal("both ports tried: switch to the next relay endpoint at 35 s")
+	}
+	// Without a reset (switch failed), the switch is asked again on the same cadence.
+	if a, _ := tickAt(40 * time.Second); a != downlinkReallocate {
+		t.Fatal("re-allocate marker again after the switch request")
+	}
+	if a, _ := tickAt(45 * time.Second); a != downlinkSwitchEndpoint {
+		t.Fatal("switch asked again 10 s later while still stalled")
+	}
+
+	w.reset()
+	if a, _ := tickAt(50 * time.Second); a != downlinkNone {
+		t.Fatal("after a reset the new endpoint starts with a fresh stall clock")
 	}
 	if a, _ := tickAt(55 * time.Second); a != downlinkReallocate {
-		t.Fatal("re-allocate still fires after the last redial")
+		t.Fatal("the new endpoint re-allocates at its own 5 s")
 	}
-	if a, _ := tickAt(200 * time.Second); a != downlinkNone {
-		t.Fatal("no fourth redial per call")
+	if a, n := tickAt(60 * time.Second); a != downlinkRedial || n != 1 {
+		t.Fatalf("the new endpoint gets its own redials, got (%v, %d)", a, n)
 	}
 }
 

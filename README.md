@@ -41,6 +41,11 @@ call, _ := client.Call(ctx, "+15551234567")
 call.Receive(meowcaller.SinkFunc(func(pcm []float32) { /* the peer's audio */ }))
 ```
 
+A call whose relay never delivers the peer's media is not left silent: the library redials
+the relay on its other port, then moves through the remaining relay endpoints, and if none
+delivers it ends the call with the `OnEnd` reason `downlink_timeout_all_relays`
+(`meowcaller.EndReasonDownlinkTimeout`), typically within about a minute.
+
 For video calls, declare the capture surface WhatsApp may send you. Declaring a
 large surface keeps the peer's frames flowing when they rotate to portrait:
 ```go

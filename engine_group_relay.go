@@ -30,6 +30,15 @@ func newGroupRelayAllocateStateWithHBHFEC(
 	}
 }
 
+// Replace swaps the base allocate and relay key for a new relay endpoint, so the keepalive
+// keeps re-sending the allocate the current leg was opened with.
+func (s *groupRelayAllocateState) Replace(initial, initialKey []byte) {
+	s.mu.Lock()
+	s.packet = bytes.Clone(initial)
+	s.key = bytes.Clone(initialKey)
+	s.mu.Unlock()
+}
+
 func (s *groupRelayAllocateState) Current() []byte {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/a9e4195fb846a730f30ce98c26a7d1c03993fdb2/datasheets/group-media-relay-refresh.md#L60
 	s.mu.RLock()
