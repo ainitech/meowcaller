@@ -9,13 +9,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ### signaling/caller-post-accept — `implemented`
 
-- Parity items from the AstraCalls diff: the caller now sends its own `<preaccept>`
-  once on the offer ack that carries the relay block (diag `caller_preaccept_sent`);
-  answers the peer's `<accept>` stanza with a `<receipt>` carrying that stanza's id
-  (recorded from the raw `<call>` node; diag `accept_receipt_sent`); and the offer's
-  trust-contact token travels as `<tctoken>` instead of `<privacy>`, the tag whatsmeow
-  uses on messages and the working web client uses on offers (zapo still sends
-  `privacy`; documented in `datasheets/caller-post-accept.md`).
+- Reverted the three v0.0.21 parity items (caller-side `<preaccept>` on the offer
+  ack, `<receipt>` for the peer's accept, `<tctoken>` in place of `<privacy>` in the
+  offer): with them the peer never rang on outbound calls. The offer and the
+  pre-accept signaling are back to v0.0.20.
 
 ### media/relay-participants — `implemented`
 

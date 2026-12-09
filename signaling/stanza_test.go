@@ -70,7 +70,7 @@ func TestOfferChildOrderIsLoadBearing(t *testing.T) {
 		DeviceKeys:   []OfferDeviceKey{dk},
 		PrivacyToken: []byte{0xaa, 0xbb}, Capability: CapabilityOffer, DeviceIdentity: []byte{0xcc},
 	})
-	want := []string{"tctoken", "audio", "audio", "net", "capability", "enc", "encopt", "device-identity"}
+	want := []string{"privacy", "audio", "audio", "net", "capability", "enc", "encopt", "device-identity"}
 	if got := childTags(t, call); !eqTags(got, want) {
 		t.Errorf("child tags = %v, want %v", got, want)
 	}
