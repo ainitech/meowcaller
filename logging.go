@@ -13,6 +13,7 @@ type config struct {
 	log                  zerolog.Logger
 	diag                 *diag.Recorder
 	announceRelayLatency bool
+	legacyRelay          bool
 }
 
 func resolveConfig(opts []Option) config {
@@ -36,6 +37,13 @@ func WithLogger(l zerolog.Logger) Option {
 // error ack. Received relay latency reports are acknowledged either way.
 func WithRelayLatencyAnnounce() Option {
 	return func(c *config) { c.announceRelayLatency = true }
+}
+
+// WithLegacyRelayTransport keeps the pre-v0.0.26 media transport for 1:1 calls: one relay
+// leg over DTLS directly, the WASM allocate without a peer subscription, and the downlink
+// watchdog with redial and endpoint switch. The default is the web client's relay pool.
+func WithLegacyRelayTransport() Option {
+	return func(c *config) { c.legacyRelay = true }
 }
 
 // WithDiagnostics attaches a developer-only *diag.Recorder that dumps exact,

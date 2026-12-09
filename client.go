@@ -29,6 +29,7 @@ type Client struct {
 	ownGroupJIDs func() []types.JID
 
 	announceRelayLatency bool
+	legacyRelay          bool
 
 	mu             sync.Mutex
 	onIncomingCall func(*Call)
@@ -85,6 +86,7 @@ func NewClient(wa *whatsmeow.Client, opts ...Option) *Client {
 	cfg := resolveConfig(opts)
 	c := &Client{
 		wa: wa, log: cfg.log, diag: cfg.diag, announceRelayLatency: cfg.announceRelayLatency,
+		legacyRelay:  cfg.legacyRelay,
 		getGroupInfo: wa.GetGroupInfo,
 		ownGroupJIDs: func() []types.JID {
 			return []types.JID{wa.Store.GetJID(), wa.Store.GetLID()}

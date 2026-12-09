@@ -14,7 +14,7 @@ The working client's outbound 1:1 flow, in wire order, and where meowcaller stan
 | 3 | Offer children: audio 8k, audio 16k, [video], net medium=3, capability, destination, encopt, [device-identity]; **no token** | `signaling_build.go#L56-L100` | same order, no token | v0.0.25 |
 | 4 | Offer ack: participants pick our device and the peer device; SSRC/SRTP from them | `callmanager_signaling.go#L232-L291` | `relayParticipantDevices` (self via `self_pid`, peer via `peer_pid` or first foreign) | v0.0.25 (re-applied) |
 | 5 | Caller `<preaccept>` once after the offer ack | `callmanager_signaling.go#L277-L289` | `sendCallerPreaccept` | v0.0.25 (re-applied) |
-| 6 | Connect to the relays from the ack | `callmanager_relay.go#L70-L82` | one endpoint + downlink watchdog (redial, port flip, endpoint switch) | differs; works when keys are right |
+| 6 | Connect to up to 3 relays from the ack at once (2 kept open), port 3478, pion/webrtc with the relay's ICE credentials; in-channel bindings subscribing to the peer SSRC + allocate listing both sides' SSRCs; ping 1.1 s, consent 5 s; media broadcast to every leg | `callmanager_relay.go#L42-L82`, `transport/sctprelay.go`, `transport/stun.go#L115-L153` | `relay.Pool` + `engine_relay_pool.go`; legacy path behind `WithLegacyRelayTransport()` | v0.0.26 |
 | 7 | Accept: first accept wins, the accepting device keys the receive side | `callmanager_signaling.go#L100-L134` | `onAccept` + `peerAccepted`; relay blocks no longer re-elect | v0.0.24 |
 | 8 | Accept `<enc>` decrypted; a differing callKey rekeys the receive side | `callmanager_signaling.go#L120-L128`, `callmanager_srtp.go#L76-L97` | `acceptedCallKey` + `RekeyFallbackWithKey` | v0.0.25 (re-applied) |
 | 9 | `<terminate accepted_elsewhere>` to the bare peer, `<destination>` = devices that did not accept | `callmanager_signaling.go#L145-L170` | `nonAnsweringDevices` (user+device match, PN→LID, skip when unknown) | v0.0.23 |
@@ -24,6 +24,7 @@ The working client's outbound 1:1 flow, in wire order, and where meowcaller stan
 | 13 | Media: send keys from our callKey and our device, receive keys from the peer's key and the accepting device | `callmanager_srtp.go#L23-L74` | per-participant receive pipelines, same inputs | v0.0.24/25 |
 | 14 | MLow by cgo (`libopus_mlow`) | `media/mlow_codec_real.go` | pure-Go MLow (`mlow/`) | by design, not ported |
 
-Known remaining difference: step 6 (all relays at once). Everything else on the caller path
-is aligned as of v0.0.25; a divergence found in a trace is fixed at that step, not by
-reverting the build.
+Every step of the caller path is aligned as of v0.0.26. A divergence found in a trace is
+fixed at that step, not by reverting the build. The pool also carries inbound 1:1 calls
+(the web client uses one transport for both directions); group calls stay on the legacy
+single-leg transport.

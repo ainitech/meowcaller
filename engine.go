@@ -2057,23 +2057,25 @@ type relayAddress struct {
 }
 
 type relayEndpoint struct {
-	relayID     uint32
-	relayName   string
-	tokenID     uint32
-	authTokenID uint32
-	isFNA       bool
-	c2rRTTMs    uint32 // server-measured client-to-relay RTT (<te2 c2r_rtt>), 0 when absent
-	addrBytes   []byte // raw 6-byte IPv4:port te2 content, echoed verbatim in relaylatency
-	addresses   []relayAddress
+	relayID        uint32
+	relayName      string
+	tokenID        uint32
+	authTokenID    uint32
+	hasAuthTokenID bool // <te2> named an auth_token_id
+	isFNA          bool
+	c2rRTTMs       uint32 // server-measured client-to-relay RTT (<te2 c2r_rtt>), 0 when absent
+	addrBytes      []byte // raw 6-byte IPv4:port te2 content, echoed verbatim in relaylatency
+	addresses      []relayAddress
 }
 
 type relayData struct {
-	relayKeyASCII []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
-	relayTokens   [][]byte // indexed <token id=…>
-	endpoints     []relayEndpoint
-	peerJID       types.JID   // the participant the server marks peer_pid
-	selfJID       types.JID   // the participant the server marks self_pid
-	participants  []types.JID // every <participant jid>, in server order
+	relayKeyASCII   []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
+	relayTokens     [][]byte // indexed <token id=…>
+	relayAuthTokens [][]byte // indexed <auth_token id=…>, the ICE ufrag of a relay leg when present
+	endpoints       []relayEndpoint
+	peerJID         types.JID   // the participant the server marks peer_pid
+	selfJID         types.JID   // the participant the server marks self_pid
+	participants    []types.JID // every <participant jid>, in server order
 }
 
 // relayParticipantDevices picks, from the relay's <participants>, the device JID the server
@@ -2222,6 +2224,7 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		rd.relayKeyASCII = nodeBytes(key)
 	}
 	rd.relayTokens = parseIndexedTokens(node, "token")
+	rd.relayAuthTokens = parseIndexedTokens(node, "auth_token")
 
 	kids := node.GetChildren()
 	peerPID := node.AttrGetter().String("peer_pid")
@@ -2251,13 +2254,14 @@ func parseRelayData(node *waBinary.Node) *relayData {
 			continue
 		}
 		ep := relayEndpoint{
-			relayID:     attrUint(child, "relay_id"),
-			relayName:   child.AttrGetter().String("relay_name"),
-			tokenID:     relayTokenID(child),
-			authTokenID: attrUint(child, "auth_token_id"),
-			isFNA:       child.AttrGetter().String("is_fna") == "1",
-			c2rRTTMs:    attrUint(child, "c2r_rtt"),
-			addrBytes:   append([]byte(nil), ab...),
+			relayID:        attrUint(child, "relay_id"),
+			relayName:      child.AttrGetter().String("relay_name"),
+			tokenID:        relayTokenID(child),
+			authTokenID:    attrUint(child, "auth_token_id"),
+			hasAuthTokenID: child.AttrGetter().String("auth_token_id") != "",
+			isFNA:          child.AttrGetter().String("is_fna") == "1",
+			c2rRTTMs:       attrUint(child, "c2r_rtt"),
+			addrBytes:      append([]byte(nil), ab...),
 			addresses: []relayAddress{{
 				ipv4: fmt.Sprintf("%d.%d.%d.%d", ab[0], ab[1], ab[2], ab[3]),
 				port: binary.BigEndian.Uint16(ab[4:6]),

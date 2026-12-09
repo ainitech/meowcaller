@@ -1,0 +1,172 @@
+# Relay pool: the web client's media transport
+
+**Status:** implemented; live retest pending (first build v0.0.26). Default for 1:1 calls in both
+directions; `WithLegacyRelayTransport()` restores the single-leg transport. Group calls stay on
+the legacy transport.
+
+**Reference pinned at:** AstraCalls `b13ea9367d71c3737405cb50f5e839cf668f1b74`
+(`internal/voip/transport/sctprelay.go`, `internal/voip/transport/stun.go#L115-L153`,
+`internal/voip/transport/subscriptions.go`, `internal/voip/call/callmanager_relay.go#L42-L82`,
+`internal/voip/core/types.go#L60-L62`). AGPL-3.0: behavior ported, no code copied.
+
+## What differs from the single-leg transport (pre-v0.0.26)
+
+| | single leg (v0.0.20–25) | pool (web client) |
+|---|---|---|
+| relays | one elected endpoint, redial on stall, port flip 3478/3480, endpoint switch | up to 3 dialled in parallel, 2 kept open, no redial |
+| port | the advertised `<te2>` port | always 3478 |
+| connection | DTLS straight over UDP, SCTP, pre-negotiated data channel id 0 | pion/webrtc: ICE (ufrag = auth token or token, base64; pwd = relay key), DTLS against the known relay fingerprint, data channel `wa-web-call` unordered |
+| registration | WASM allocate with our 9 stream SSRCs | in-channel bindings (USERNAME `ufrag:localUfrag`, PRIORITY 16777215, ICE-CONTROLLING, SENDER-SUBSCRIPTIONS = **peer audio SSRC**, MESSAGE-INTEGRITY, FINGERPRINT), one more under the token when it differs from the auth token, one bare binding, then the allocate (token, SSRC list **ours + the peer's**, XOR relay address, MESSAGE-INTEGRITY); repeated at 50/150/500/3000 ms and whenever the peer device changes |
+| keepalive | allocate + ping every 1 s, no bindings | ping every 1.1 s, consent bindings every 5 s × [0.8, 1.2) |
+| send | one leg | every open leg |
+| receive | one leg | any leg |
+
+The peer-SSRC subscription is the piece the single leg never sent: the relay learns which
+stream to forward to us from it.
+
+## Reference source (AstraCalls)
+
+```go
+// sctprelay.go — constants
+relayConnectionTimeout = 20 * time.Second
+relayKeepaliveInterval = 1100 * time.Millisecond
+relayConsentBasePeriod = 5 * time.Second
+maxDialRelays = 3
+maxOpenRelays = 2
+
+// sctprelay.go — ConfigureRelays dials every relay in parallel, skipping known ids
+for _, r := range relays {
+    if dialed >= maxDialRelays { break }
+    ...
+    go func(rc RelayConfig) { defer wg.Done(); m.connectToRelay(rc) }(r)
+}
+
+// sctprelay.go — connectToRelay
+pc, err := relayAPI.NewPeerConnection(webrtc.Configuration{})
+ordered := false
+channel, err := pc.CreateDataChannel("wa-web-call", &webrtc.DataChannelInit{Ordered: &ordered})
+channel.OnOpen(func() {
+    if m.countOpenLocked() >= maxOpenRelays { go m.closeConnection(id); return }
+    conn.state = relayStateOpen
+    m.sendStunRegistration(conn)
+    m.startKeepalive(conn)
+})
+channel.OnMessage(func(msg webrtc.DataChannelMessage) { m.onReceive(msg.Data) })
+offer, _ := pc.CreateOffer(nil)
+pc.SetLocalDescription(offer)
+conn.localUfrag = extractFirst(reUfrag, offer.SDP)
+munged := m.modifySdpForRelay(offer.SDP, info)
+pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: munged})
+
+// sctprelay.go — modifySdpForRelay
+out := reSetup.ReplaceAllString(sdp, "a=setup:passive")
+iceUfrag := info.AuthToken; if iceUfrag == "" { iceUfrag = info.Token }
+out = reUfragLine.ReplaceAllString(out, "a=ice-ufrag:"+iceUfrag)
+out = rePwdLine.ReplaceAllString(out, "a=ice-pwd:"+info.Key)
+out = reFingerprint.ReplaceAllString(out, "a=fingerprint:"+core.WADTLSFingerprint)
+out = reMaxMsg.ReplaceAllString(out, "a=max-message-size:1500")
+out = reIceOptions.ReplaceAllString(out, "")
+out = reCandidate.ReplaceAllString(out, "")
+out = reEndCand.ReplaceAllString(out, "")
+candidate := fmt.Sprintf("a=candidate:2 1 udp 2122262783 %s %d typ host generation 0 network-cost 5", info.IP, info.Port)
+out += candidate + "\r\n" + "a=end-of-candidates" + "\r\n"
+
+// sctprelay.go — sendStunRegistration (send(), then again at 50, 150, 500, 3000 ms)
+ssrc := m.subscriptionSsrc; if ssrc == 0 { ssrc = m.audioSsrc }
+subs := BuildSenderSubscriptions(ssrc)
+if localUfrag != "" {
+    username := []byte(remoteUfrag + ":" + localUfrag)
+    m.sendRaw(conn, BuildBindingRequestWithSubs(username, hmacKey, subs, true, true))
+}
+if info.Token != "" && info.Token != remoteUfrag && localUfrag != "" {
+    username := []byte(info.Token + ":" + localUfrag)
+    m.sendRaw(conn, BuildBindingRequestWithSubs(username, hmacKey, subs, true, true))
+}
+m.sendRaw(conn, BuildBindingRequestWithSubs(nil, nil, subs, false, false))
+if len(info.RawToken) > 0 {
+    selfSsrcs = []uint32{m.audioSsrc}; peerSsrcs = []uint32{m.subscriptionSsrc}   // or the video stream lists
+    ssrcList := BuildSSRCSubscriptionList(selfSsrcs, peerSsrcs, 0, 0)
+    m.sendRaw(conn, BuildAllocateForRelay(info.RawToken, ssrcList, hmacKey, info.IP, info.Port))
+}
+
+// sctprelay.go — startKeepalive
+m.sendRaw(conn, BuildWhatsAppPing())
+ticker := time.NewTicker(relayKeepaliveInterval)
+consent := time.NewTimer(consentInterval())   // relayConsentBasePeriod × [0.8, 1.2)
+...  <-ticker.C: m.sendRaw(conn, BuildWhatsAppPing())
+...  <-consent.C: m.sendConsentBinding(conn); consent.Reset(consentInterval())
+
+// subscriptions.go
+func BuildSenderSubscriptions(ssrc uint32) []byte {
+    inner := concat(encodeProtobufVarintField(3, uint64(ssrc)), encodeProtobufVarintField(5, 0), encodeProtobufVarintField(6, 0))
+    return encodeProtobufLengthDelimited(1, inner)
+}
+func subscriptionEntries(pid int, ssrcs []uint32) [][]byte {   // {1: pid, 2: 1, 3: ssrc} per SSRC
+    inner := concat(encodeProtobufVarintField(1, uint64(pid)), encodeProtobufVarintField(2, 1), encodeProtobufVarintField(3, uint64(ssrc)))
+    entries = append(entries, encodeProtobufLengthDelimited(1, inner))
+}
+
+// stun.go
+func BuildAllocateForRelay(senderSubscriptions, ssrcList, hmacKey []byte, relayIP string, relayPort int) []byte {
+    parts = append(parts, encodeAttribute(attrSenderSubscriptions /* 0x4000 */, senderSubscriptions /* the raw token */))
+    parts = append(parts, encodeAttribute(attrSsrcList /* 0x4024 */, ssrcList))
+    parts = append(parts, encodeAttribute(attrXorRelayedAddress /* 0x0016 */, encodeXorRelayedAddress(relayIP, relayPort)))
+    return buildStunMessage(stunAllocateRequest, concat(parts...), txid, hmacKey, false)
+}
+func BuildBindingRequestWithSubs(username, hmacKey, senderSubscriptions []byte, includeIceControlling, includeFingerprint bool) []byte {
+    USERNAME (if any), PRIORITY = 16_777_215, ICE-CONTROLLING (8 random bytes, if asked),
+    SENDER-SUBSCRIPTIONS 0x4000 (if any), MESSAGE-INTEGRITY (if key), FINGERPRINT (if asked)
+}
+
+// callmanager_relay.go — buildRelayConfigs: protocol 0 only, one per IP, Port: 3478
+// relayack.go — sortRelaysByRtt: ascending c2r_rtt, missing RTT last
+// core/types.go
+const WADTLSFingerprint = "sha-256 F9:CA:0C:98:A3:CC:71:D6:42:CE:5A:E2:53:D2:15:20:D3:1B:BA:D8:57:A4:F0:AF:BE:0B:FB:F3:6B:0C:A0:68"
+```
+
+## Go target
+
+- `stun.BuildSenderSubscription`, `stun.BuildSSRCSubscriptionList`,
+  `stun.BuildRelayBindingRequest`, `stun.BuildRelayAllocateWithSubscriptions` — the four
+  packets, over the existing STUN encoder (0x4000 is `attrRelayToken`, 0x4024
+  `attrStreamDescriptors`, 0x0016 `attrWasmRelayEndpoint`: the same attribute numbers the
+  WASM allocate already used).
+- `relay.Pool` (`relay/pool.go`) — `Dial` (parallel, returns on the first open leg),
+  `Send` (every open leg), `Recv` (fan-in), `Resubscribe`, `Close`, open cap, per-leg
+  registration schedule and keepalive. The leg dialer is injectable for tests.
+- `relay/pool_webrtc.go` — the pion/webrtc leg: `relayAnswerSDP` is the SDP munging,
+  `dialWebRTCLeg` opens the data channel and returns once it is open or the 20 s timeout hit.
+- `engine_relay_pool.go` — `relayPoolEndpoints` (one leg per relay IP, port 3478, ICE ufrag
+  from `<auth_token id>` when the `<te2>` names one, else `<token id>`, RTT order),
+  `relayPoolSubscriptionFor` (slot 0 both sides for audio, slots 0,1,4,2,3,5 for video,
+  peer SSRCs from the current peer device), `relayPoolPackets` (registration, consent,
+  ping), `dialRelayPool`.
+- `runMedia` — 1:1 calls wrap the pool in the existing `relayLink`; the legacy consent
+  ping, keepalive allocate+ping, redial and endpoint switch are skipped (the stall diag
+  stays and triggers `Resubscribe`). A rekey to the answering device re-sends the
+  subscription. Group calls and `WithLegacyRelayTransport()` keep the old path.
+- `relayData.relayAuthTokens`, `relayEndpoint.hasAuthTokenID` — the `<auth_token>` list and
+  whether a `<te2>` named one.
+- Diag: `pool_dial`, `pool_leg_open`, `pool_leg_failed`, `pool_registration` (self/peer
+  SSRCs per leg), `downlink_stalled` now carries `open_legs` and `dropped`.
+
+## Validation
+
+- `stun`: `TestBuildSenderSubscriptionBytes`, `TestBuildSSRCSubscriptionListEntries` (exact
+  bytes), `TestBuildRelayBindingRequestShapes`, `TestBuildRelayAllocateWithSubscriptionsShape`
+  (attribute sets and order).
+- `relay`: `TestPoolDialsEveryEndpointUpToTheCapAndBroadcasts`,
+  `TestPoolRecvFansInFromAnyLegAndClosesCleanly`, `TestPoolToleratesFailedDialsAndFailsWhenNoneOpens`,
+  `TestPoolEnforcesTheOpenCap`, `TestPoolResubscribeRepeatsRegistrationOnOpenLegs`,
+  `TestRelayAnswerSDPCarriesTheRelayCredentialsAndCandidate`.
+- engine: `TestRelayPoolEndpointsFollowTheWebClient`,
+  `TestRelayPoolSubscriptionFollowsThePeerDeviceAndVideo`, `TestRelayPoolRegistrationPackets`.
+- Live: pending. The decisive trace is `pool_leg_open` followed by the peer's RTP on a call
+  that was mute before.
+
+## Deviations
+
+- pion/webrtc v4.2.29 / pion/ice v4.4.10 (AstraCalls pins v4.2.15 / v4.2.7; those need an
+  older pion/transport than our dtls/sctp accept).
+- Astra's `Dial` returns after every connect attempt was *started*; ours returns when the
+  first leg is open, so media starts on a live leg.

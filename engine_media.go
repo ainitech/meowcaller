@@ -368,9 +368,26 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	if err != nil {
 		return err
 	}
-	leg, allocate, err := e.connectAndAllocate(ctx, rd, streamSsrcs, inbound)
-	if err != nil {
-		return err
+	e.mu.Lock()
+	groupCall := false
+	if current := e.calls[callID]; current != nil {
+		groupCall = current.group
+	}
+	e.mu.Unlock()
+	var leg relayTransport
+	var allocate []byte
+	var pool *relay.Pool
+	if !groupCall && !e.c.legacyRelay {
+		pool, err = e.dialRelayPool(ctx, callID, rd, ssrc, streamSsrcs, log)
+		if err != nil {
+			return err
+		}
+		leg = pool
+	} else {
+		leg, allocate, err = e.connectAndAllocate(ctx, rd, streamSsrcs, inbound)
+		if err != nil {
+			return err
+		}
 	}
 	ch := newRelayLink(leg)
 	var watchdog downlinkWatchdog
@@ -391,7 +408,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// Send a consent ping (0x0801) immediately, together with the allocate and BEFORE any
 	// RTP. The relay won't forward the peer's media until consent (ping → pong) is
 	// established; RTP sent before the first ping is dropped and the relay never bridges.
-	{
+	if pool == nil {
 		var ptx [12]byte
 		_, _ = rand.Read(ptx[:])
 		initPing := stun.BuildWhatsappPing(ptx, log)
@@ -696,22 +713,31 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					audioPlayoutMu.Unlock()
 				}
 			}
-			if !allocateSent {
-				if err := allocateState.SendCurrent(func(packet []byte) error {
-					_, sendErr := ch.Send(packet)
-					return sendErr
-				}); err != nil {
-					return
+			if pool == nil {
+				if !allocateSent {
+					if err := allocateState.SendCurrent(func(packet []byte) error {
+						_, sendErr := ch.Send(packet)
+						return sendErr
+					}); err != nil {
+						return
+					}
 				}
+				_, _ = ch.Send(ping[:])
+				tickCount++
+				e.c.diag.Emit("stun", map[string]any{
+					"event": "keepalive", "tick": tickCount,
+					"tx_id_hex": hex.EncodeToString(tx[:]), "ping_hex": hex.EncodeToString(ping[:]),
+				})
 			}
-			_, _ = ch.Send(ping[:])
-			tickCount++
-			e.c.diag.Emit("stun", map[string]any{
-				"event": "keepalive", "tick": tickCount,
-				"tx_id_hex": hex.EncodeToString(tx[:]), "ping_hex": hex.EncodeToString(ping[:]),
-			})
 			// Source of truth: https://github.com/vinikjkkj/zapo/blob/bceb268c846763a2cd0b494da830a54aacdc3818/packages/voip-media/src/relay/WaSctpRelay.ts#L620-L655
-			if !groupMode.Load() && e.callAccepted(callID) {
+			if pool != nil && e.callAccepted(callID) {
+				if action, _ := watchdog.tick(time.Now()); action == downlinkReallocate {
+					log.Warn().Str("call_id", callID).Dur("stalled", downlinkReallocateAfter).Int("open_legs", pool.OpenCount()).
+						Msg("relay downlink stalled on the pool; subscriptions re-sent")
+					e.c.diag.Emit("relay", map[string]any{"event": "downlink_stalled", "call_id": callID, "open_legs": pool.OpenCount(), "dropped": pool.Dropped()})
+					pool.Resubscribe()
+				}
+			} else if !groupMode.Load() && e.callAccepted(callID) {
 				switch action, attempt := watchdog.tick(time.Now()); action {
 				case downlinkReallocate:
 					log.Warn().Str("call_id", callID).Dur("stalled", downlinkReallocateAfter).Msg("relay downlink stalled; allocate keeps being re-sent, redial follows")
@@ -834,7 +860,13 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			peerKey = append([]byte(nil), m.peerCallKey...)
 		}
 		e.mu.Unlock()
-		return audioReceivers.RekeyFallbackWithKey(answeringPeer, peerKey)
+		if err := audioReceivers.RekeyFallbackWithKey(answeringPeer, peerKey); err != nil {
+			return err
+		}
+		if pool != nil {
+			pool.Resubscribe()
+		}
+		return nil
 	}
 	e.mu.Lock()
 	currentPeer := peerLID

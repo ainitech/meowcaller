@@ -7,6 +7,21 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-pool — `implemented`
+
+- 1:1 calls now use the web client's relay transport, in both directions: up to
+  three relays dialled in parallel on port 3478 and two kept open, each over
+  pion/webrtc with the relay's ICE credentials (auth token or token as ufrag, relay
+  key as pwd) and the known relay DTLS fingerprint; on open, in-channel bindings
+  that subscribe to the peer's audio SSRC and an allocate listing our SSRCs and
+  the peer's, repeated at 50/150/500/3000 ms and whenever the answering device
+  changes; ping every 1.1 s and consent bindings every ~5 s; media sent on every
+  open leg and received from any. The single-leg transport (direct DTLS, WASM
+  allocate without a peer subscription, downlink watchdog with redial and
+  endpoint switch) stays for group calls and behind `WithLegacyRelayTransport()`.
+  New dependency `github.com/pion/webrtc/v4`. Datasheet `datasheets/relay-pool.md`;
+  `datasheets/astracalls-caller-parity.md` now has every step aligned.
+
 ### signaling/offer — `implemented`
 
 - The outbound offer now matches the working web client step by step: no
