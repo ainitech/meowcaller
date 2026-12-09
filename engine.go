@@ -1,7 +1,6 @@
 package meowcaller
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -38,8 +37,6 @@ type engine struct {
 	sendCallNode    func(context.Context, waBinary.Node) error
 	requestCallNode func(context.Context, waBinary.Node, string) (*waBinary.Node, error)
 	rawCallHookErr  error
-	// decryptCallKey decrypts a call <enc> node under our Signal session; tests replace it.
-	decryptCallKey func(ctx context.Context, enc *waBinary.Node, from types.JID, ts time.Time) ([]byte, error)
 }
 
 // engineCall is the engine's per-call state: the public Call handle plus the inputs
@@ -67,7 +64,6 @@ type engineCall struct {
 	preacceptSent     bool                         // the callee <preaccept> for this inbound call has gone out
 	sentStanzas       map[string]string            // stanza id -> kind (offer/preaccept/accept/relaylatency/transport/terminate/mute_v2) for error acks
 	peerDevices       []types.JID                  // the peer devices the outgoing offer was addressed to
-	peerCallKey       []byte                       // the callKey the peer's <accept> echoed, when it differs from ours (receive side only)
 	callerSignaled    bool                         // the caller-side transport/terminate/mute_v2 after the first peer accept went out
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
@@ -980,31 +976,14 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		return
 	}
 	m.relay = rd
-	selfDevice, peerDevice := relayParticipantDevices(rd, m.selfLID)
-	if !selfDevice.IsEmpty() && selfDevice.String() != m.selfLID && !m.started {
-		e.c.log.Info().Str("call_id", callID).Str("self_lid", m.selfLID).Str("announced_self", selfDevice.String()).
-			Msg("relay ack names our device differently; deriving our SSRCs from the announced device")
-		m.selfLID = selfDevice.String()
-	}
-	if !peerDevice.IsEmpty() {
-		peerLID = peerDevice.String()
+	if !rd.peerJID.IsEmpty() {
+		peerLID = rd.peerJID.String()
 		if peerLID != m.peerLID {
 			m.peerLID = peerLID
 			rekeyPeer = m.rekeyPeer
 		}
 	}
-	selfLID := m.selfLID
 	e.mu.Unlock()
-	participants := make([]string, 0, len(rd.participants))
-	for _, p := range rd.participants {
-		participants = append(participants, p.String())
-	}
-	e.c.diag.Emit("meta", map[string]any{
-		"event": "relay_participants", "call_id": callID, "participants": participants,
-		"participant_count": len(participants),
-		"self_pid_jid":      rd.selfJID.String(), "peer_pid_jid": rd.peerJID.String(),
-		"self_lid": selfLID, "peer_lid": peerLID,
-	})
 	if rekeyPeer != nil {
 		if err := rekeyPeer(peerLID); err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Str("peer_lid", peerLID).
@@ -1012,7 +991,6 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		} else {
 			e.c.log.Info().Str("call_id", callID).Str("peer_lid", peerLID).
 				Msg("rekeyed media to relay-elected peer")
-			e.c.diag.Emit("meta", map[string]any{"event": "relay_peer_rekey", "call_id": callID, "peer_lid": peerLID})
 		}
 	}
 	e.maybeStartMedia(callID)
@@ -1114,37 +1092,6 @@ func (e *engine) onPreAccept(ev *events.CallPreAccept) {
 	})
 }
 
-// acceptedCallKey decrypts the callKey the peer's <accept> echoes in its <enc>, or returns
-// nil when the accept carries none or it cannot be read. A key that differs from the one we
-// offered means the peer encrypts its media under its own copy, so the receive side must
-// follow it; the send side keeps ours.
-func (e *engine) acceptedCallKey(ev *events.CallAccept) []byte {
-	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L120-L128
-	if ev.Data == nil || ev.From.IsEmpty() {
-		return nil
-	}
-	enc := encChild(ev.Data)
-	if enc == nil {
-		return nil
-	}
-	decrypt := e.decryptCallKey
-	if decrypt == nil {
-		if e.c == nil || e.c.wa == nil {
-			return nil
-		}
-		cli := e.c.wa
-		decrypt = func(ctx context.Context, enc *waBinary.Node, from types.JID, ts time.Time) ([]byte, error) {
-			return decryptCallKeyEnc(ctx, cli, enc, from, ts)
-		}
-	}
-	key, err := decrypt(context.Background(), enc, ev.From, ev.Timestamp)
-	if err != nil {
-		e.c.log.Debug().Err(err).Str("call_id", ev.CallID).Str("from", ev.From.String()).Msg("accept enc did not decrypt; keeping the offered callKey")
-		return nil
-	}
-	return key
-}
-
 // onAccept records that the peer answered an outgoing call. Media may already be running
 // from relay allocation, but inbound RTP is still what marks the call ready/active.
 func (e *engine) onAccept(ev *events.CallAccept) {
@@ -1167,7 +1114,6 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		e.maybeStartMedia(ev.CallID)
 		return
 	}
-	peerKey := e.acceptedCallKey(ev)
 	e.mu.Lock()
 	var rekeyPeer func(string) error
 	answeringPeer := ev.From.String()
@@ -1183,16 +1129,6 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		if answeringPeer != "" && answeringPeer != current.peerLID {
 			current.peerLID = answeringPeer
 			rekeyPeer = current.rekeyPeer
-		}
-		if peerKey != nil && !bytes.Equal(peerKey, current.callKey) && !bytes.Equal(peerKey, current.peerCallKey) {
-			current.peerCallKey = peerKey
-			rekeyPeer = current.rekeyPeer
-			if answeringPeer == "" {
-				answeringPeer = current.peerLID
-			}
-			e.c.log.Warn().Str("call_id", ev.CallID).Str("from", ev.From.String()).
-				Msg("accept echoed a different callKey; the receive side will use the peer's key")
-			e.c.diag.Emit("meta", map[string]any{"event": "accept_callkey_differs", "call_id": ev.CallID, "from": ev.From.String()})
 		}
 	}
 	e.mu.Unlock()
@@ -1883,33 +1819,18 @@ func decryptInboundCallKey(ctx context.Context, cli *whatsmeow.Client, ev *event
 	if ev.Data == nil {
 		return nil, errors.New("offer has no data node")
 	}
-	enc := encChild(ev.Data)
+	var enc *waBinary.Node
+	for i := range ev.Data.GetChildren() {
+		if c := &ev.Data.GetChildren()[i]; c.Tag == "enc" {
+			enc = c
+			break
+		}
+	}
 	if enc == nil {
 		return nil, errors.New("offer has no enc node")
 	}
-	return decryptCallKeyEnc(ctx, cli, enc, ev.From, ev.Timestamp)
-}
-
-// encChild returns the direct <enc> child of a call action node, or nil.
-func encChild(data *waBinary.Node) *waBinary.Node {
-	kids := data.GetChildren()
-	for i := range kids {
-		if kids[i].Tag == "enc" {
-			return &kids[i]
-		}
-	}
-	return nil
-}
-
-// decryptCallKeyEnc decrypts one call <enc> node (offer or accept) from the given device
-// under our Signal session and returns the callKey it carries.
-func decryptCallKeyEnc(ctx context.Context, cli *whatsmeow.Client, enc *waBinary.Node, from types.JID, ts time.Time) ([]byte, error) {
-	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L120-L128
-	if cli == nil {
-		return nil, errors.New("meowcaller: no WhatsApp client to decrypt the call key")
-	}
 	isPreKey := enc.AttrGetter().String("type") == "pkmsg"
-	pt, _, err := cli.DangerousInternals().DecryptDM(ctx, enc, from, isPreKey, ts)
+	pt, _, err := cli.DangerousInternals().DecryptDM(ctx, enc, ev.From, isPreKey, ev.Timestamp)
 	if err != nil {
 		return nil, err
 	}
@@ -1919,7 +1840,7 @@ func decryptCallKeyEnc(ctx context.Context, cli *whatsmeow.Client, enc *waBinary
 	}
 	key := msg.GetCall().GetCallKey()
 	if len(key) == 0 {
-		return nil, errors.New("call message carried no callKey")
+		return nil, errors.New("offer message carried no callKey")
 	}
 	return key, nil
 }
@@ -1953,41 +1874,7 @@ type relayData struct {
 	relayKeyASCII []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
 	relayTokens   [][]byte // indexed <token id=…>
 	endpoints     []relayEndpoint
-	peerJID       types.JID   // the participant the server marks peer_pid
-	selfJID       types.JID   // the participant the server marks self_pid
-	participants  []types.JID // every <participant jid>, in server order
-}
-
-// relayParticipantDevices picks, from the relay's <participants>, the device JID the server
-// uses for us and the peer device whose media we expect first. The server's pid marks win.
-// Our device is only ever taken from the self_pid mark: a participant of our own user
-// without that mark may be another of our devices. The peer falls back to the first
-// participant of another user only once we found ourselves in the list (by self_pid or
-// by our exact LID), so a list we do not understand changes nothing. Empty when unknown.
-func relayParticipantDevices(rd *relayData, selfLID string) (self, peer types.JID) {
-	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/helpers.go#L30-L46
-	selfJID, _ := types.ParseJID(selfLID)
-	selfUser := selfJID.ToNonAD()
-	self, peer = rd.selfJID, rd.peerJID
-	if peer.IsEmpty() {
-		foundSelf := !self.IsEmpty()
-		var firstOther types.JID
-		for _, p := range rd.participants {
-			switch {
-			case p == selfJID:
-				foundSelf = true
-			case p.ToNonAD() == selfUser:
-			default:
-				if firstOther.IsEmpty() {
-					firstOther = p
-				}
-			}
-		}
-		if foundSelf {
-			peer = firstOther
-		}
-	}
-	return self, peer
+	peerJID       types.JID
 }
 
 func nodeBytes(n *waBinary.Node) []byte {
@@ -2107,22 +1994,10 @@ func parseRelayData(node *waBinary.Node) *relayData {
 
 	kids := node.GetChildren()
 	peerPID := node.AttrGetter().String("peer_pid")
-	selfPID := node.AttrGetter().String("self_pid")
 	for i := range kids {
 		child := &kids[i]
-		if child.Tag == "participant" {
-			jid := child.AttrGetter().JID("jid")
-			if jid.IsEmpty() {
-				continue
-			}
-			rd.participants = append(rd.participants, jid)
-			pid := child.AttrGetter().String("pid")
-			if peerPID != "" && pid == peerPID {
-				rd.peerJID = jid
-			}
-			if selfPID != "" && pid == selfPID {
-				rd.selfJID = jid
-			}
+		if child.Tag == "participant" && peerPID != "" && child.AttrGetter().String("pid") == peerPID {
+			rd.peerJID = child.AttrGetter().JID("jid")
 			continue
 		}
 		if child.Tag != "te2" {

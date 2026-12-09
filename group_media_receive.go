@@ -696,14 +696,6 @@ func (p *preparedGroupRawEpoch) clear() {
 
 func (r *participantReceiveRegistry) RekeyFallback(peerLID string) error {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/ca4ba64503efeb86c337ee37cb00c4da540c632c/datasheets/group-media-receive.md#L89-L100
-	return r.RekeyFallbackWithKey(peerLID, nil)
-}
-
-// RekeyFallbackWithKey is RekeyFallback that also replaces the callKey the direct-call
-// receive pipelines derive from, when callKey is non-nil: the peer's accept may echo a
-// callKey other than the offered one, and its media is protected under that copy.
-func (r *participantReceiveRegistry) RekeyFallbackWithKey(peerLID string, callKey []byte) error {
-	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_srtp.go#L76-L97
 	peerJID, err := types.ParseJID(peerLID)
 	if err != nil {
 		return fmt.Errorf("meowcaller: parse answering media peer: %w", err)
@@ -711,9 +703,6 @@ func (r *participantReceiveRegistry) RekeyFallbackWithKey(peerLID string, callKe
 	participantID := rtp.FormatE2ESrtpParticipantID(peerJID.String())
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if callKey != nil && !r.hasGroupUpdate {
-		r.callKey = append([]byte(nil), callKey...)
-	}
 	if r.hasGroupUpdate {
 		if _, ok := r.byDeviceID[participantID]; ok {
 			r.fallbackID = participantID
