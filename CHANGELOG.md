@@ -7,6 +7,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/offer — `implemented`
+
+- A peer device whose callKey encryption fails (no Signal session could be set up)
+  is now left out of the offer and the call goes to the other devices, as the web
+  client and whatsmeow do for messages; before, one such device failed the whole
+  call. The call fails only when no device could be addressed. Diag
+  `offer_device_skipped`. The `accepted_elsewhere` fan-out lists the devices that
+  were actually offered.
+
 ### media/relay-pool — `implemented`
 
 - 1:1 calls now use the web client's relay transport, in both directions: up to

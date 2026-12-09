@@ -479,16 +479,27 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	if _, err := rand.Read(callKey[:]); err != nil {
 		return nil, err
 	}
+	// A device whose Signal session cannot be set up is left out of the offer and the
+	// call goes to the rest, as whatsmeow does for messages; only no device at all fails.
+	// Source of truth: https://github.com/tulir/whatsmeow/blob/e9a033b24933cc8d90fa5ff8991b1268ba80a140/send.go#L1326-L1345
 	deviceKeys := make([]signaling.OfferDeviceKey, 0, len(devices))
+	offered := make([]types.JID, 0, len(devices))
 	needIdentity := false
 	for _, dev := range devices {
 		ct, encType, ni, err := encryptCallKeyForDevice(ctx, cli, dev, callKey[:])
 		if err != nil {
-			return nil, fmt.Errorf("encrypt callKey for %s: %w", dev, err)
+			e.c.log.Warn().Err(err).Str("device", dev.String()).Msg("offer: callKey encryption failed for a peer device; leaving it out")
+			e.c.diag.Emit("meta", map[string]any{"event": "offer_device_skipped", "device": dev.String(), "error": err.Error()})
+			continue
 		}
 		needIdentity = needIdentity || ni
 		deviceKeys = append(deviceKeys, signaling.OfferDeviceKey{DeviceJid: dev, Ciphertext: ct, EncType: encType})
+		offered = append(offered, dev)
 	}
+	if len(deviceKeys) == 0 {
+		return nil, fmt.Errorf("encrypt callKey: no peer device of %s could be addressed", peerLID)
+	}
+	devices = offered
 
 	// pkmsg offers must carry our signed device identity so the peer can verify the new
 	// session; the server drops the offer (no ack) otherwise.
