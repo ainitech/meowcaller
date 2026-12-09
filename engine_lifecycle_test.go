@@ -770,3 +770,78 @@ func TestOutgoingAcceptSingleDeviceSkipsAcceptedElsewhere(t *testing.T) {
 		t.Fatalf("stanzas = %v/%v, want transport then mute_v2", (*sent)[0].GetChildren()[0].Tag, (*sent)[1].GetChildren()[0].Tag)
 	}
 }
+
+func TestAcceptedElsewhereSkippedWhenAcceptingDeviceIsUnresolvedPhoneJID(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0, 25, 28)
+	phoneForm := types.JID{User: "5511999990000", Server: types.DefaultUserServer, Device: 25}
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: phoneForm},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if len(*sent) != 2 {
+		t.Fatalf("sent %d stanzas, want transport+mute_v2 and no accepted_elsewhere: %#v", len(*sent), *sent)
+	}
+	for _, node := range *sent {
+		if node.GetChildren()[0].Tag == "terminate" {
+			t.Fatalf("a terminate went out although the accepting device could not be matched: %#v", node)
+		}
+	}
+}
+
+func TestAcceptedElsewhereSkippedWhenAcceptingDeviceNotInOfferList(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0, 25)
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: acceptingPeerDevice(7)},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	for _, node := range *sent {
+		if node.GetChildren()[0].Tag == "terminate" {
+			t.Fatalf("a terminate went out for an accepting device outside the offer list: %#v", node)
+		}
+	}
+	if len(*sent) != 2 {
+		t.Fatalf("sent %d stanzas, want transport+mute_v2 only", len(*sent))
+	}
+}
+
+func TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0, 25, 28)
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: peerJID()},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if len(*sent) != 3 || (*sent)[0].GetChildren()[0].Tag != "terminate" {
+		t.Fatalf("sent %#v, want terminate first", *sent)
+	}
+	var targets []types.JID
+	for _, to := range (*sent)[0].GetChildren()[0].GetChildrenByTag("destination")[0].GetChildren() {
+		targets = append(targets, to.AttrGetter().JID("jid"))
+	}
+	if len(targets) != 2 || targets[0] != acceptingPeerDevice(25) || targets[1] != acceptingPeerDevice(28) {
+		t.Fatalf("destination = %v, want devices 25 and 28 only (the bare accept is device 0)", targets)
+	}
+}
+
+func TestNonAnsweringDevicesMatchesByUserAndDeviceAcrossServers(t *testing.T) {
+	devices := []types.JID{acceptingPeerDevice(0), acceptingPeerDevice(25), acceptingPeerDevice(28)}
+	resolved := acceptingPeerDevice(25)
+	others, ok := nonAnsweringDevices(devices, resolved)
+	if !ok || len(others) != 2 || others[0] != acceptingPeerDevice(0) || others[1] != acceptingPeerDevice(28) {
+		t.Fatalf("others=%v ok=%v, want devices 0 and 28", others, ok)
+	}
+	if _, ok := nonAnsweringDevices(devices, types.EmptyJID); ok {
+		t.Fatal("an empty accepting device must not be matched")
+	}
+	if _, ok := nonAnsweringDevices(nil, resolved); ok {
+		t.Fatal("an empty device list must not produce a terminate")
+	}
+	if _, ok := nonAnsweringDevices(devices, acceptingPeerDevice(99)); ok {
+		t.Fatal("an accepting device outside the list must not be matched")
+	}
+}

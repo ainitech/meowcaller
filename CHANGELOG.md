@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/caller-post-accept — `implemented`
+
+- `<terminate reason="accepted_elsewhere">` now reaches only the peer devices that
+  did not accept. The accepting device is matched by user and device number, with a
+  phone-form accept `from` mapped to its LID first; before, a `from` in a different
+  server form matched no entry of the offer's device list and the terminate went to
+  every device, the accepting one included, which ended the call on Android 0.5 s
+  after the accept and left the iPhone's media silent whenever the peer had a
+  companion connected. When the accepting device cannot be told apart, no terminate
+  is sent. Diag `accepted_elsewhere_sent` / `accepted_elsewhere_skipped`.
+
 ### media/relay-participants — `implemented`
 
 - Reverted the v0.0.21/v0.0.22 participants-based device selection and the

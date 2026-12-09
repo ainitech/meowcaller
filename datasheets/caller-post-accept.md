@@ -1,6 +1,6 @@
 # Caller stanzas after the peer accept (transport, accepted_elsewhere, mute_v2)
 
-**Status:** implemented; live retest pending (consumer A/B against AstraCalls)
+**Status:** implemented; v0.0.23 destination filter awaiting the consumer retest (iPhone with WhatsApp Web, Android with a companion)
 
 **Reference pinned at:**
 
@@ -99,6 +99,39 @@ bare user JID.
 - `TestOutgoingAcceptCallerStanzasGoOutOnce` — a second accept sends nothing.
 - `TestOutgoingAcceptSingleDeviceSkipsAcceptedElsewhere` — one device: transport and
   mute_v2 only.
+
+## The accepted_elsewhere destination filter (v0.0.23)
+
+The consumer's A/B on the same number and build: with WhatsApp Web connected on the
+receiving iPhone the call is mute, without it voice is fine, reconnect and it is mute again
+(5/5). On an Android receiver with a companion, 9/9 calls dropped 0.43-0.54 s after the
+accept, and the companion's logs show the `accepted_elsewhere` terminate reaching the device
+that accepted. AstraCalls logs `accepted_elsewhere sent to non-answering devices` and never
+lists the accepting one.
+
+The v0.0.20 filter compared the offer's device JIDs (`@lid`) with the accept's `from` by struct
+equality. A `from` in phone form (`@s.whatsapp.net`), or with a differing agent/integrator
+field, matched nothing, so every device, the accepting one included, got the terminate.
+
+Now (`nonAnsweringDevices`, `resolvePeerDeviceLID`):
+
+- a phone-form `from` is first mapped to its LID through the session's LID store, keeping the
+  device number;
+- two JIDs are the same device when **user and device number** match; the server is not
+  compared; a bare `peer@lid` is device 0;
+- the terminate goes out only when the accepting device was found in the offer's device list
+  and at least one other device remains. Accepting device empty, unmapped or not in the list:
+  **no terminate**. Zero is better than wrong: the other devices stop ringing on the server's
+  own timeout or on the call's final terminate.
+
+Diag: `accepted_elsewhere_sent` (`accepting_device`, `non_answering`; the accepting device
+must never appear in `non_answering`), `accepted_elsewhere_skipped` (`reason`:
+`accepting_device_unknown` or `single_device`).
+
+Validation: `TestAcceptedElsewhereSkippedWhenAcceptingDeviceIsUnresolvedPhoneJID`,
+`TestAcceptedElsewhereSkippedWhenAcceptingDeviceNotInOfferList`,
+`TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary`,
+`TestNonAnsweringDevicesMatchesByUserAndDeviceAcrossServers`, plus the v0.0.20 tests.
 
 ## Deviations from the reference
 

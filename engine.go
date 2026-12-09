@@ -864,7 +864,53 @@ type callerPostAccept struct {
 	to           types.JID // the device that accepted
 	peer         types.JID // the peer's bare user JID (the terminate's <call to>)
 	creator      types.JID
+	accepting    types.JID   // the accepting device as a LID, when it could be told apart
 	otherDevices []types.JID // offer destinations that did not accept
+	// otherDevicesKnown is false when the accepting device could not be matched against
+	// the offer's device list; then no accepted_elsewhere goes out at all.
+	otherDevicesKnown bool
+}
+
+// nonAnsweringDevices returns the offer's devices other than the one that accepted. Two
+// JIDs are the same device when user and device number match; the server form (@lid or
+// @s.whatsapp.net) is not compared, so the caller resolves a phone-form accept to its LID
+// first. ok is false when the accepting device is empty or is not in the list: the caller
+// then cannot tell the accepting device apart and must not send the terminate, since a
+// terminate that reaches the accepting device ends the call on Android and silences the
+// media on iPhone.
+func nonAnsweringDevices(devices []types.JID, accepting types.JID) (others []types.JID, ok bool) {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L145-L156
+	if accepting.IsEmpty() {
+		return nil, false
+	}
+	found := false
+	for _, device := range devices {
+		if device.User == accepting.User && device.Device == accepting.Device {
+			found = true
+			continue
+		}
+		others = append(others, device)
+	}
+	if !found {
+		return nil, false
+	}
+	return others, true
+}
+
+// resolvePeerDeviceLID maps a phone-form (@s.whatsapp.net) device JID to its LID through
+// the session's LID store, keeping the device number; a LID, or a JID without a mapping,
+// comes back unchanged.
+func (e *engine) resolvePeerDeviceLID(jid types.JID) types.JID {
+	if jid.Server != types.DefaultUserServer || e.c == nil || e.c.wa == nil || e.c.wa.Store == nil || e.c.wa.Store.LIDs == nil {
+		return jid
+	}
+	lid, err := e.c.wa.Store.LIDs.GetLIDForPN(context.Background(), jid.ToNonAD())
+	if err != nil || lid.IsEmpty() {
+		e.c.log.Debug().Err(err).Msg("no LID mapping for the accepting phone JID")
+		return jid
+	}
+	lid.Device = jid.Device
+	return lid
 }
 
 // sendCallerPostAccept sends the caller-side stanzas the official clients emit the moment
@@ -876,7 +922,20 @@ type callerPostAccept struct {
 // from the same number to the same peers had meowcaller mute 4/4 and AstraCalls with voice.
 func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
 	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L145-L187
-	if len(p.otherDevices) > 0 {
+	switch {
+	case !p.otherDevicesKnown:
+		e.c.log.Warn().Str("call_id", p.callID).Str("accept_from", p.to.String()).
+			Msg("accepting device not in the offer device list; skipping accepted_elsewhere")
+		e.c.diag.Emit("meta", map[string]any{
+			"event": "accepted_elsewhere_skipped", "call_id": p.callID,
+			"reason": "accepting_device_unknown", "accept_from": p.to.String(),
+		})
+	case len(p.otherDevices) == 0:
+		e.c.diag.Emit("meta", map[string]any{
+			"event": "accepted_elsewhere_skipped", "call_id": p.callID,
+			"reason": "single_device", "accepting_device": p.accepting.String(),
+		})
+	default:
 		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/signaling/signaling_build.go#L171-L182
 		reason := "accepted_elsewhere"
 		to := p.peer
@@ -887,7 +946,16 @@ func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
 			CallID: p.callID, To: to, CallCreator: p.creator,
 			Reason: &reason, TargetDevices: p.otherDevices,
 		})
-		e.sendCallerStanza(p.callID, "terminate", term)
+		if e.sendCallerStanza(p.callID, "terminate", term) {
+			nonAnswering := make([]string, 0, len(p.otherDevices))
+			for _, d := range p.otherDevices {
+				nonAnswering = append(nonAnswering, d.String())
+			}
+			e.c.diag.Emit("meta", map[string]any{
+				"event": "accepted_elsewhere_sent", "call_id": p.callID,
+				"accepting_device": p.accepting.String(), "non_answering": nonAnswering,
+			})
+		}
 	}
 
 	round, msgType := "1", "1"
@@ -1145,19 +1213,16 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	if m.call != nil {
 		m.call.markPeerAccepted()
 	}
+	accepting := e.resolvePeerDeviceLID(ev.From)
 	e.mu.Lock()
 	var post *callerPostAccept
 	if current := e.calls[ev.CallID]; current != nil && !current.callerSignaled {
 		current.callerSignaled = true
-		post = &callerPostAccept{callID: ev.CallID, to: current.from, creator: current.creator}
+		post = &callerPostAccept{callID: ev.CallID, to: current.from, creator: current.creator, accepting: accepting}
 		if m.call != nil {
 			post.peer = m.call.peer
 		}
-		for _, device := range current.peerDevices {
-			if device != current.from {
-				post.otherDevices = append(post.otherDevices, device)
-			}
-		}
+		post.otherDevices, post.otherDevicesKnown = nonAnsweringDevices(current.peerDevices, accepting)
 	}
 	e.mu.Unlock()
 	if post != nil {
