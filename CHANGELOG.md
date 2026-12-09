@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### examples/diagsum — `implemented`
+
+- `go run ./examples/diagsum <MEOWCALLER_DIAG_DIR>` prints, per call, the timeline of
+  the relay pool (legs opened, subscriptions sent), the accept, when the send loop
+  was released, and the counts of relay packets in, RTP decoded and SRTP failures,
+  with a one-line reading of where an outbound call without peer audio stops.
+
 ### media/relay-pool — `implemented`
 
 - As the caller on the relay pool, no RTP goes out before the peer accepts: the
