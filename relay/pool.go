@@ -66,6 +66,7 @@ type PoolConfig struct {
 	Ping         func() []byte
 	OnLegOpen    func(ep LegEndpoint)
 	OnLegFailed  func(ep LegEndpoint, err error)
+	OnLegCapped  func(ep LegEndpoint) // the leg opened after MaxOpen others and was closed
 
 	dial legDialer
 }
@@ -203,6 +204,9 @@ func (p *Pool) connectLeg(ctx context.Context, ep LegEndpoint) bool {
 		p.mu.Unlock()
 		p.log.Info().Str("relay_name", ep.Name).Int("cap", p.cfg.MaxOpen).Msg("relay leg over the open cap; closing it")
 		_ = leg.Close()
+		if p.cfg.OnLegCapped != nil {
+			p.cfg.OnLegCapped(ep)
+		}
 		return false
 	}
 	entry.leg = leg

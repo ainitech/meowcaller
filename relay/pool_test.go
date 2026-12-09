@@ -191,7 +191,13 @@ func TestPoolToleratesFailedDialsAndFailsWhenNoneOpens(t *testing.T) {
 
 func TestPoolEnforcesTheOpenCap(t *testing.T) {
 	d := newFakeDialer()
-	pool := NewPool(PoolConfig{Endpoints: testEndpoints(3), MaxDial: 3, MaxOpen: 2, dial: d.dial})
+	var capped []string
+	var cappedMu sync.Mutex
+	pool := NewPool(PoolConfig{Endpoints: testEndpoints(3), MaxDial: 3, MaxOpen: 2, dial: d.dial, OnLegCapped: func(ep LegEndpoint) {
+		cappedMu.Lock()
+		capped = append(capped, ep.ID)
+		cappedMu.Unlock()
+	}})
 	defer pool.Close()
 	if err := pool.Dial(context.Background()); err != nil {
 		t.Fatalf("dial: %v", err)
@@ -212,6 +218,11 @@ func TestPoolEnforcesTheOpenCap(t *testing.T) {
 	}
 	if closed != 1 {
 		t.Fatalf("closed legs = %d, want the one over the cap", closed)
+	}
+	cappedMu.Lock()
+	defer cappedMu.Unlock()
+	if len(capped) != 1 {
+		t.Fatalf("capped callbacks = %v, want one", capped)
 	}
 }
 

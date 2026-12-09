@@ -1222,6 +1222,15 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					relayAnswered = e.announceRelayLatency(callID)
 				}
 			}
+			if isStun && mt == stun.MsgBindingRequest && pool != nil {
+				// The web client ignores every STUN message that arrives inside the data
+				// channel; answering the relay's binding requests there is something only our
+				// single-leg transport did, and the relay's binding requests only ever showed
+				// up on the calls we placed, the ones with no downlink.
+				// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_media.go#L163-L166
+				e.c.diag.Emit("stun", map[string]any{"event": "binding_request_ignored", "bytes": len(pkt)})
+				continue
+			}
 			if isStun && mt == stun.MsgBindingRequest {
 				resp, answered, err := allocateState.SendBindingSuccess(pkt, func(packet []byte) error {
 					_, sendErr := ch.Send(packet)

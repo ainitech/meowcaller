@@ -166,6 +166,26 @@ caller stream with nobody on the other side. On the pool as the caller the send 
 waits for `callAccepted` (diag `send_loop_released`); the legs, registration and keepalive
 still start at the ack. Inbound calls and the legacy transport are unchanged.
 
+## First live trace of the pool (v0.0.29) and what it changed (v0.0.30)
+
+Inbound call (voice both ways): legs gru1c02 and poa1c01 open, registration with the derived
+peer SSRC, allocate success, the peer's RTP from +480 ms on the derived SSRC, every frame
+authenticated. Outbound call to the same phone (peer hears us, we hear nothing): legs
+gru3c01 and gig4c02 open (poa1c01, first by RTT, lost the open cap), registration and
+allocate success identical, accept at +2.8 s, registration re-sent, our RTP released; then
+**nothing but allocate responses and pongs comes back**, two `downlink_stalled`. So keys and
+SSRCs are not in question: the relay does not forward the peer's stream to us.
+
+The one difference between the two traces on our side of the channel: on the outbound call
+the relay sent us STUN binding requests inside the data channel and we answered them with a
+binding success (three `binding_request_answered`); on the inbound call none arrived. The
+web client ignores every STUN message that arrives in the channel
+(`callmanager_media.go#L163-L166`). From v0.0.30 the pool does too (diag
+`binding_request_ignored`); the legacy transport keeps answering. The diag now also lists,
+per dialled relay, `is_fna`, `c2r_rtt_ms`, token ids and the advertised port
+(`pool_dial.endpoints`), and `pool_leg_capped` names a leg closed over the open cap, so the
+next trace shows which relay the phone is likely on and whether we held a leg there.
+
 ## Go target
 
 - `stun.BuildSenderSubscription`, `stun.BuildSSRCSubscriptionList`,

@@ -7,6 +7,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-pool — `implemented`
+
+- On the pool, STUN binding requests arriving inside the data channel are ignored,
+  as the web client does; the first live trace showed them only on the outbound
+  call (the one with no downlink), answered by us with a binding success. Diag
+  `binding_request_ignored`. `pool_dial` now lists each relay's `is_fna`,
+  `c2r_rtt_ms`, token ids and advertised port, and `pool_leg_capped` names a leg
+  closed over the open cap. The legacy transport is unchanged.
+
 ### examples/diagsum — `implemented`
 
 - `go run ./examples/diagsum <MEOWCALLER_DIAG_DIR>` prints, per call, the timeline of

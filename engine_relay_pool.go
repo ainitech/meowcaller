@@ -145,10 +145,16 @@ func (e *engine) dialRelayPool(ctx context.Context, callID string, rd *relayData
 		byID[leg.ID] = eps[i]
 	}
 	names := make([]string, 0, len(legs))
-	for _, leg := range legs {
+	detail := make([]map[string]any, 0, len(legs))
+	for i, leg := range legs {
 		names = append(names, leg.Name)
+		detail = append(detail, map[string]any{
+			"relay_name": leg.Name, "ip": leg.IP, "is_fna": eps[i].isFNA, "c2r_rtt_ms": eps[i].c2rRTTMs,
+			"token_id": eps[i].tokenID, "auth_token_id": eps[i].authTokenID, "has_auth_token": eps[i].hasAuthTokenID,
+			"advertised_port": eps[i].addresses[0].port,
+		})
 	}
-	e.c.diag.Emit("relay", map[string]any{"event": "pool_dial", "call_id": callID, "relays": names, "port": relayPoolPort})
+	e.c.diag.Emit("relay", map[string]any{"event": "pool_dial", "call_id": callID, "relays": names, "port": relayPoolPort, "endpoints": detail})
 
 	registration, consent, ping := e.relayPoolPackets(callID, rd, byID, audioSsrc, streamSsrcs, log)
 	pool := relay.NewPool(relay.PoolConfig{
@@ -162,6 +168,9 @@ func (e *engine) dialRelayPool(ctx context.Context, callID string, rd *relayData
 		},
 		OnLegFailed: func(leg relay.LegEndpoint, err error) {
 			e.c.diag.Emit("relay", map[string]any{"event": "pool_leg_failed", "call_id": callID, "relay_name": leg.Name, "error": err.Error()})
+		},
+		OnLegCapped: func(leg relay.LegEndpoint) {
+			e.c.diag.Emit("relay", map[string]any{"event": "pool_leg_capped", "call_id": callID, "relay_name": leg.Name, "relay_addr": leg.IP})
 		},
 	}, relay.WithLogger(log))
 	if err := pool.Dial(ctx); err != nil {

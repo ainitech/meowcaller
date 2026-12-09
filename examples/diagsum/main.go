@@ -96,8 +96,8 @@ func summarize(callID string, streams map[string][]record) {
 		ev := str(r["event"])
 		events["relay."+ev]++
 		switch ev {
-		case "pool_dial", "pool_leg_open", "pool_leg_failed", "pool_registration", "peer_ssrc_adopted", "downlink_stalled", "endpoint":
-			note(r, fmt.Sprintf("%-26s %s", ev, fields(r, "relays", "relay_name", "relay_addr", "port", "error", "self_ssrcs", "peer_ssrcs", "packets", "ssrc", "open_legs", "dropped")))
+		case "pool_dial", "pool_leg_open", "pool_leg_failed", "pool_leg_capped", "pool_registration", "peer_ssrc_adopted", "downlink_stalled", "endpoint":
+			note(r, fmt.Sprintf("%-26s %s", ev, fields(r, "relays", "endpoints", "relay_name", "relay_addr", "port", "error", "self_ssrcs", "peer_ssrcs", "packets", "ssrc", "open_legs", "dropped")))
 		case "packet_in":
 			note(r, "")
 		}
