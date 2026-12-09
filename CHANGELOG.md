@@ -31,11 +31,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ### media/relay-participants — `implemented`
 
-- Reverted the v0.0.21/v0.0.22 participants-based device selection and the
-  receive-side rekey under the accept's echoed callKey: the mute outbound calls
-  turned out to be a signaling bug (see `signaling/caller-post-accept` below), so
-  the media path goes back to v0.0.20 to validate that fix on a clean base. The
-  work stays in history (`b1eaa1f`, `db9ed92`) for a later retest on its own.
+- Guards on the participants-based device pick: our own device is taken only
+  from the `self_pid` participant (never a heuristic match on our user, which
+  could be another of our devices); the peer falls back to the first participant
+  of another user only when we found ourselves in the list, and `peer_pid` alone
+  keeps working as in v0.0.20. A relay block without participants, or one we do
+  not understand, leaves SSRCs and keys exactly as v0.0.20 derived them. Diag
+  `relay_participants` now always fires on a relay block (`participant_count`
+  0 = none) and `relay_peer_rekey` marks a receive-side rekey to a new peer device.
 
 ### signaling/caller-post-accept — `implemented`
 
@@ -43,6 +46,25 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
   ack, `<receipt>` for the peer's accept, `<tctoken>` in place of `<privacy>` in the
   offer): with them the peer never rang on outbound calls. The offer and the
   pre-accept signaling are back to v0.0.20.
+
+### media/relay-participants — `implemented`
+
+- The relay block's `<participants>` now drive the device JIDs our SSRCs and
+  E2E-SRTP keys derive from: the `self_pid`/`peer_pid` participants when the
+  server marks them, else the first participant of our own user that carries a
+  device suffix and the first participant of another user (AstraCalls
+  `findOurDevice`/`firstPeerDevice`). Before, a relay block without `peer_pid`
+  left the peer on `:0` until the accept. Our device is only adopted before media
+  starts. Diag `relay_participants` lists what the server announced.
+
+### signaling/accept-callkey — `implemented`
+
+- The caller now decrypts the `<enc>` the peer's `<accept>` echoes. When that
+  callKey differs from the offered one, the receive pipelines (audio, video,
+  app-data, SRTCP) are rebuilt under the peer's key while the send side keeps
+  ours, as AstraCalls does. Warn log plus diag `accept_callkey_differs`; a
+  retransmitted accept with the same key changes nothing. Datasheet
+  `datasheets/relay-participants-accept-key.md`.
 
 ### signaling/caller-post-accept — `implemented`
 
