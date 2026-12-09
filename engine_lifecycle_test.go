@@ -914,3 +914,51 @@ func TestOutgoingAcceptWithSameEchoedCallKeyDoesNotRekey(t *testing.T) {
 		t.Fatalf("rekeyed=%d peerCallKey=%x, want nothing for an identical echoed key", rekeyed, m.peerCallKey)
 	}
 }
+
+func TestRelayParticipantsIgnoreOurSiblingDeviceWithoutSelfPid(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.selfLID = creatorJID().String()
+	m.peerLID = peerJID().String()
+	sibling := creatorJID()
+	sibling.Device = 5
+	var rekeyed []string
+	m.rekeyPeer = func(peer string) error {
+		rekeyed = append(rekeyed, peer)
+		return nil
+	}
+
+	// Our user appears only as another device and no pid marks: nothing is understood,
+	// so nothing moves.
+	eng.onRelay(call.ID(), &waBinary.Node{Tag: "relay", Content: []waBinary.Node{
+		{Tag: "participant", Attrs: waBinary.Attrs{"pid": "1", "jid": sibling}},
+		{Tag: "participant", Attrs: waBinary.Attrs{"pid": "2", "jid": acceptingPeerDevice(28)}},
+	}})
+
+	eng.mu.Lock()
+	gotSelf, gotPeer := m.selfLID, m.peerLID
+	eng.mu.Unlock()
+	if gotSelf != creatorJID().String() || gotPeer != peerJID().String() || len(rekeyed) != 0 {
+		t.Fatalf("self=%q peer=%q rekeyed=%v, want both unchanged and no rekey", gotSelf, gotPeer, rekeyed)
+	}
+}
+
+func TestRelayParticipantsKeepPeerPidWithoutAnySelf(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.selfLID = creatorJID().String()
+	m.peerLID = peerJID().String()
+	var rekeyed []string
+	m.rekeyPeer = func(peer string) error {
+		rekeyed = append(rekeyed, peer)
+		return nil
+	}
+
+	eng.onRelay(call.ID(), &waBinary.Node{Tag: "relay", Attrs: waBinary.Attrs{"peer_pid": "2"}, Content: []waBinary.Node{
+		{Tag: "participant", Attrs: waBinary.Attrs{"pid": "2", "jid": acceptingPeerDevice(28)}},
+	}})
+
+	if len(rekeyed) != 1 || rekeyed[0] != acceptingPeerDevice(28).String() {
+		t.Fatalf("rekeyed = %v, want the peer_pid participant as in v0.0.20", rekeyed)
+	}
+}

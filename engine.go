@@ -995,17 +995,16 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 	}
 	selfLID := m.selfLID
 	e.mu.Unlock()
-	if len(rd.participants) > 0 {
-		participants := make([]string, 0, len(rd.participants))
-		for _, p := range rd.participants {
-			participants = append(participants, p.String())
-		}
-		e.c.diag.Emit("meta", map[string]any{
-			"event": "relay_participants", "call_id": callID, "participants": participants,
-			"self_pid_jid": rd.selfJID.String(), "peer_pid_jid": rd.peerJID.String(),
-			"self_lid": selfLID, "peer_lid": peerLID,
-		})
+	participants := make([]string, 0, len(rd.participants))
+	for _, p := range rd.participants {
+		participants = append(participants, p.String())
 	}
+	e.c.diag.Emit("meta", map[string]any{
+		"event": "relay_participants", "call_id": callID, "participants": participants,
+		"participant_count": len(participants),
+		"self_pid_jid":      rd.selfJID.String(), "peer_pid_jid": rd.peerJID.String(),
+		"self_lid": selfLID, "peer_lid": peerLID,
+	})
 	if rekeyPeer != nil {
 		if err := rekeyPeer(peerLID); err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Str("peer_lid", peerLID).
@@ -1013,6 +1012,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		} else {
 			e.c.log.Info().Str("call_id", callID).Str("peer_lid", peerLID).
 				Msg("rekeyed media to relay-elected peer")
+			e.c.diag.Emit("meta", map[string]any{"event": "relay_peer_rekey", "call_id": callID, "peer_lid": peerLID})
 		}
 	}
 	e.maybeStartMedia(callID)
@@ -1959,24 +1959,32 @@ type relayData struct {
 }
 
 // relayParticipantDevices picks, from the relay's <participants>, the device JID the server
-// uses for us and the peer device whose media we expect first. The server's pid marks win;
-// otherwise our device is the first participant of our own user that carries a device
-// suffix, and the peer is the first participant of another user. Empty when unknown.
+// uses for us and the peer device whose media we expect first. The server's pid marks win.
+// Our device is only ever taken from the self_pid mark: a participant of our own user
+// without that mark may be another of our devices. The peer falls back to the first
+// participant of another user only once we found ourselves in the list (by self_pid or
+// by our exact LID), so a list we do not understand changes nothing. Empty when unknown.
 func relayParticipantDevices(rd *relayData, selfLID string) (self, peer types.JID) {
 	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/helpers.go#L30-L46
 	selfJID, _ := types.ParseJID(selfLID)
 	selfUser := selfJID.ToNonAD()
 	self, peer = rd.selfJID, rd.peerJID
-	for _, p := range rd.participants {
-		switch {
-		case p.ToNonAD() == selfUser:
-			if self.IsEmpty() && p.Device != 0 {
-				self = p
+	if peer.IsEmpty() {
+		foundSelf := !self.IsEmpty()
+		var firstOther types.JID
+		for _, p := range rd.participants {
+			switch {
+			case p == selfJID:
+				foundSelf = true
+			case p.ToNonAD() == selfUser:
+			default:
+				if firstOther.IsEmpty() {
+					firstOther = p
+				}
 			}
-		default:
-			if peer.IsEmpty() {
-				peer = p
-			}
+		}
+		if foundSelf {
+			peer = firstOther
 		}
 	}
 	return self, peer

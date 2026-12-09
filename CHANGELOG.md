@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-participants — `implemented`
+
+- Guards on the participants-based device pick: our own device is taken only
+  from the `self_pid` participant (never a heuristic match on our user, which
+  could be another of our devices); the peer falls back to the first participant
+  of another user only when we found ourselves in the list, and `peer_pid` alone
+  keeps working as in v0.0.20. A relay block without participants, or one we do
+  not understand, leaves SSRCs and keys exactly as v0.0.20 derived them. Diag
+  `relay_participants` now always fires on a relay block (`participant_count`
+  0 = none) and `relay_peer_rekey` marks a receive-side rekey to a new peer device.
+
 ### signaling/caller-post-accept — `implemented`
 
 - Reverted the three v0.0.21 parity items (caller-side `<preaccept>` on the offer

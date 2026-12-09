@@ -1,6 +1,6 @@
 # Relay participants (self/peer device) and the accept's echoed callKey
 
-**Status:** implemented; live retest pending (consumer numbers 0120, 4152, 9973, 8998)
+**Status:** implemented; v0.0.21 build (with the since-reverted tctoken/caller-preaccept items) did not ring; live retest of v0.0.22 pending (0120, 4152, 9973, 8998)
 
 **Reference pinned at:**
 
@@ -69,12 +69,18 @@ recvKM, err2 := media.DerivePerJidSrtpKey(peerKey, peerJid.String())
 
 - `relayData.participants` / `relayData.selfJID` — every `<participant jid>` in server order
   and the one marked `self_pid`, next to the existing `peer_pid` pick.
-- `relayParticipantDevices(rd, selfLID)` — pid marks win; otherwise our device is the first
-  participant of our user with a non-zero device, the peer is the first participant of another
-  user.
+- `relayParticipantDevices(rd, selfLID)` — pid marks win. Our device comes **only** from the
+  `self_pid` mark (v0.0.22 guard: a participant of our own user without that mark may be
+  another of our devices, and adopting it would derive every SSRC and key from the wrong
+  identity). The peer falls back to the first participant of another user only once we found
+  ourselves in the list, by `self_pid` or by our exact LID; a list we do not understand changes
+  nothing, and a relay block without participants is the v0.0.20 path. `peer_pid` alone keeps
+  working as in v0.0.20.
 - `onRelay` — adopts the announced self device before media starts (never after: our SSRCs
   are on the wire), rekeys to the peer device as before, and emits diag `relay_participants`
-  (list, pid picks, chosen self/peer) so a trace shows what the server announced.
+  (list, `participant_count`, pid picks, chosen self/peer; count 0 = relay block without
+  participants) so a trace shows what the server announced, and `relay_peer_rekey` when the
+  peer device changed and the receive side was rekeyed.
 - `engineCall.peerCallKey` — the accept's echoed callKey when it differs from ours.
 - `engine.acceptedCallKey(ev)` — decrypts the accept's `<enc>` from the accepting device
   (`decryptCallKeyEnc`, shared with the offer path); `engine.decryptCallKey` is the test hook.
@@ -93,6 +99,9 @@ recvKM, err2 := media.DerivePerJidSrtpKey(peerKey, peerJid.String())
   participant is the peer; our self stays.
 - `TestRelayParticipantsAdoptAnnouncedSelfDeviceBeforeMedia` — pid-marked self/peer adopted;
   a later relay block after media started does not move self.
+- `TestRelayParticipantsIgnoreOurSiblingDeviceWithoutSelfPid` — our user listed only as another
+  device, no pid marks: self and peer unchanged, no rekey.
+- `TestRelayParticipantsKeepPeerPidWithoutAnySelf` — `peer_pid` alone still elects the peer.
 - `TestOutgoingAcceptWithDifferentEchoedCallKeyRekeysReceive` — echoed key stored apart from
   ours, one rekey to the accepting device, retransmit is a no-op.
 - `TestOutgoingAcceptWithSameEchoedCallKeyDoesNotRekey`.
