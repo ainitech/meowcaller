@@ -828,16 +828,24 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// NOT VALIDATED: no live video-RTP vector; assumes video shares the audio E2E keys and
 	// WARP framing, and that the relay bridges the video SSRC.
 	rekeyPeer := func(answeringPeer string) error {
-		return audioReceivers.RekeyFallback(answeringPeer)
+		e.mu.Lock()
+		var peerKey []byte
+		if m := e.calls[callID]; m != nil {
+			peerKey = append([]byte(nil), m.peerCallKey...)
+		}
+		e.mu.Unlock()
+		return audioReceivers.RekeyFallbackWithKey(answeringPeer, peerKey)
 	}
 	e.mu.Lock()
 	currentPeer := peerLID
+	var peerKey []byte
 	if m := e.calls[callID]; m != nil {
 		m.rekeyPeer = rekeyPeer
 		currentPeer = m.peerLID
+		peerKey = m.peerCallKey
 	}
 	e.mu.Unlock()
-	if currentPeer != "" && currentPeer != peerLID {
+	if currentPeer != "" && (currentPeer != peerLID || peerKey != nil) {
 		if err := rekeyPeer(currentPeer); err != nil {
 			return fmt.Errorf("rekey media to answering device: %w", err)
 		}

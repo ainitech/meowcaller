@@ -7,6 +7,25 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-participants — `implemented`
+
+- The relay block's `<participants>` now drive the device JIDs our SSRCs and
+  E2E-SRTP keys derive from: the `self_pid`/`peer_pid` participants when the
+  server marks them, else the first participant of our own user that carries a
+  device suffix and the first participant of another user (AstraCalls
+  `findOurDevice`/`firstPeerDevice`). Before, a relay block without `peer_pid`
+  left the peer on `:0` until the accept. Our device is only adopted before media
+  starts. Diag `relay_participants` lists what the server announced.
+
+### signaling/accept-callkey — `implemented`
+
+- The caller now decrypts the `<enc>` the peer's `<accept>` echoes. When that
+  callKey differs from the offered one, the receive pipelines (audio, video,
+  app-data, SRTCP) are rebuilt under the peer's key while the send side keeps
+  ours, as AstraCalls does. Warn log plus diag `accept_callkey_differs`; a
+  retransmitted accept with the same key changes nothing. Datasheet
+  `datasheets/relay-participants-accept-key.md`.
+
 ### signaling/caller-post-accept — `implemented`
 
 - The caller now answers the peer's first `<accept>` the way the official clients
