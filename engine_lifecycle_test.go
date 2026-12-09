@@ -914,3 +914,103 @@ func TestOutgoingAcceptWithSameEchoedCallKeyDoesNotRekey(t *testing.T) {
 		t.Fatalf("rekeyed=%d peerCallKey=%x, want nothing for an identical echoed key", rekeyed, m.peerCallKey)
 	}
 }
+
+func offerAckForTest(callID string) *waBinary.Node {
+	return &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "offer", "id": "OFFER"}, Content: []waBinary.Node{{
+		Tag: "relay", Attrs: waBinary.Attrs{"call-id": callID}, Content: relayNodeForLatencyTest().GetChildren(),
+	}}}
+}
+
+func TestOfferAckSendsCallerPreacceptOnce(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	eng.onCallAck(offerAckForTest(call.ID()))
+	eng.onCallAck(offerAckForTest(call.ID()))
+
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas over two offer acks, want one caller preaccept: %#v", len(sent), sent)
+	}
+	if sent[0].Attrs["to"] != peerJID() {
+		t.Fatalf("preaccept to = %v, want the peer %s", sent[0].Attrs["to"], peerJID())
+	}
+	inner := sent[0].GetChildren()[0]
+	if inner.Tag != "preaccept" || inner.Attrs["call-id"] != call.ID() || inner.Attrs["call-creator"] != creatorJID() {
+		t.Fatalf("preaccept = %#v, want call-id/call-creator of the outgoing call", inner)
+	}
+	tags := map[string]bool{}
+	for _, child := range inner.GetChildren() {
+		tags[child.Tag] = true
+	}
+	if !tags["audio"] || !tags["encopt"] || !tags["capability"] {
+		t.Fatalf("preaccept children = %v, want audio, encopt and capability", tags)
+	}
+	eng.mu.Lock()
+	kind := eng.calls[call.ID()].sentStanzas[sent[0].Attrs["id"].(string)]
+	eng.mu.Unlock()
+	if kind != "preaccept" {
+		t.Fatalf("tracked kind = %q, want preaccept", kind)
+	}
+}
+
+func TestOfferAckDoesNotPreacceptAnInboundCall(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	eng.onCallAck(offerAckForTest(call.ID()))
+
+	if len(sent) != 0 {
+		t.Fatalf("an offer ack on an inbound call sent %#v, want nothing", sent)
+	}
+}
+
+func TestOutgoingAcceptReceiptAnswersTheAcceptStanza(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0)
+	answering := acceptingPeerDevice(0)
+	rawAccept := &waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"from": answering, "id": "ACCEPT-7"}, Content: []waBinary.Node{
+		{Tag: "accept", Attrs: waBinary.Attrs{"call-id": call.ID(), "call-creator": creatorJID()}},
+	}}
+	if eng.onCallRaw(rawAccept) {
+		t.Fatal("onCallRaw must leave the accept to whatsmeow's event dispatch")
+	}
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answering},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if len(*sent) != 3 {
+		t.Fatalf("sent %d stanzas, want transport, mute_v2 and the receipt: %#v", len(*sent), *sent)
+	}
+	receipt := (*sent)[2]
+	if receipt.Tag != "receipt" || receipt.Attrs["id"] != "ACCEPT-7" || receipt.Attrs["to"] != answering || receipt.Attrs["from"] != creatorJID() {
+		t.Fatalf("receipt = %#v, want <receipt to=accepting device id=ACCEPT-7 from=us>", receipt)
+	}
+	inner := receipt.GetChildren()[0]
+	if inner.Tag != "accept" || inner.Attrs["call-id"] != call.ID() || inner.Attrs["call-creator"] != creatorJID() {
+		t.Fatalf("receipt child = %#v, want <accept call-id call-creator>", inner)
+	}
+}
+
+func TestOutgoingAcceptWithoutRawStanzaSendsNoReceipt(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0)
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: acceptingPeerDevice(0)},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	for _, node := range *sent {
+		if node.Tag == "receipt" {
+			t.Fatalf("a receipt went out without the accept's stanza id: %#v", node)
+		}
+	}
+}
