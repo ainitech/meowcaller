@@ -133,9 +133,29 @@ Validation: `TestAcceptedElsewhereSkippedWhenAcceptingDeviceIsUnresolvedPhoneJID
 `TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary`,
 `TestNonAnsweringDevicesMatchesByUserAndDeviceAcrossServers`, plus the v0.0.20 tests.
 
+## Accept receipt, caller preaccept and the offer token (v0.0.21)
+
+- **Accept receipt.** After the mute_v2 the caller answers the accept stanza itself with
+  `<receipt to="peer:device@lid" id="<accept stanza id>" from="<our LID>"><accept call-id
+  call-creator/></receipt>` (`signaling.BuildAcceptReceipt`). The CallAccept event drops the
+  `<call>` id, so `onCallRaw` records it on the outgoing call (`peerAcceptID`) before
+  whatsmeow dispatches the event; no id, no receipt. Diag `accept_receipt_sent`.
+  Source: `callmanager_signaling.go#L188-L195`, `signaling_build.go#L293-L302`.
+- **Caller preaccept.** On the offer ack that carries the relay block, the caller sends its
+  own `<preaccept>` to the peer once (`sendCallerPreaccept`, reusing the callee builder: audio
+  16000, encopt keygen 2, capability). Diag `caller_preaccept_sent`.
+  Source: `callmanager_signaling.go#L277-L289` (`sendPreaccept := isInitiator && …`).
+- **Offer token tag.** The trust-contact token in the offer is now `<tctoken>`, not
+  `<privacy>`: whatsmeow sends it as `tctoken` on messages and AstraCalls notes the server
+  ignores a `<privacy>` token (`callmanager.go#L58-L62`). zapo still uses `privacy`
+  (`packages/voip/src/signaling/lifecycle.ts#L99-L104`); the two references disagree and the
+  working client wins. `OfferParams.PrivacyToken` keeps its name.
+
+Validation: `TestOfferAckSendsCallerPreacceptOnce`, `TestOfferAckDoesNotPreacceptAnInboundCall`,
+`TestOutgoingAcceptReceiptAnswersTheAcceptStanza`, `TestOutgoingAcceptWithoutRawStanzaSendsNoReceipt`,
+`TestBuildOffer…` child order (`tctoken` first).
+
 ## Deviations from the reference
 
-- AstraCalls also sends an accept receipt stanza after the mute_v2; not ported (not in the
-  request, and no evidence it affects media).
 - AstraCalls re-sends transport and mute_v2 on an accept retry from the same device;
   meowcaller sends the set once per call.

@@ -70,6 +70,8 @@ type engineCall struct {
 	peerCallKey       []byte                       // the callKey the peer's <accept> echoed, when it differs from ours (receive side only)
 	callerSignaled    bool                         // the caller-side transport/terminate/mute_v2 after the first peer accept went out
 	peerAccepted      bool                         // a peer device accepted this outgoing call; its identity keys the media from here on
+	callerPreaccepted bool                         // the caller-side <preaccept> after the offer ack went out
+	peerAcceptID      string                       // stanza id of the peer's <call><accept>, for the receipt
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
 	remoteVideo       bool                         // the peer is sending video to this client
@@ -717,7 +719,7 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 		m.noteSentStanza(wrapperID, "preaccept")
 	}
 	e.mu.Unlock()
-	e.c.log.Info().Str("call_id", callID).Msg("preaccepted (preparation; awaiting Answer/Reject)")
+	e.c.log.Info().Str("call_id", callID).Msg("preaccept sent")
 	return nil
 }
 
@@ -871,6 +873,7 @@ type callerPostAccept struct {
 	creator      types.JID
 	accepting    types.JID   // the accepting device as a LID, when it could be told apart
 	otherDevices []types.JID // offer destinations that did not accept
+	acceptID     string      // stanza id of the peer's <accept>; empty = no receipt
 	// otherDevicesKnown is false when the accepting device could not be matched against
 	// the offer's device list; then no accepted_elsewhere goes out at all.
 	otherDevicesKnown bool
@@ -922,7 +925,8 @@ func (e *engine) resolvePeerDeviceLID(jid types.JID) types.JID {
 // the peer accepts: <terminate reason="accepted_elsewhere"> to the peer's other devices so
 // they stop ringing, <transport transport-message-type="1" p2p-cand-round="1"> with
 // <net medium="2" protocol="0"/> telling the server this call stays on the relay with no
-// p2p round, and <mute_v2 mute-state="0"> for the microphone. Without the transport the
+// p2p round, <mute_v2 mute-state="0"> for the microphone, and a <receipt> for the accept
+// stanza itself. Without the transport the
 // server never forwarded the peer's media to a meowcaller caller: an A/B against AstraCalls
 // from the same number to the same peers had meowcaller mute 4/4 and AstraCalls with voice.
 func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
@@ -974,6 +978,16 @@ func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
 
 	mute := signaling.BuildMuteV2(p.callID, p.to, p.creator, "0")
 	e.sendCallerStanza(p.callID, "mute_v2", mute)
+
+	if p.acceptID != "" {
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L188-L195
+		receipt := signaling.BuildAcceptReceipt(p.to, p.acceptID, p.callID, p.creator, p.creator)
+		if err := e.transmitCallNode(context.Background(), receipt); err != nil {
+			e.c.log.Warn().Err(err).Str("call_id", p.callID).Msg("accept receipt failed")
+		} else {
+			e.c.diag.Emit("meta", map[string]any{"event": "accept_receipt_sent", "call_id": p.callID})
+		}
+	}
 }
 
 // sendCallerStanza gives a post-accept caller stanza its id, records it for error acks and
@@ -1299,7 +1313,7 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	var post *callerPostAccept
 	if current := e.calls[ev.CallID]; current != nil && !current.callerSignaled {
 		current.callerSignaled = true
-		post = &callerPostAccept{callID: ev.CallID, to: current.from, creator: current.creator, accepting: accepting}
+		post = &callerPostAccept{callID: ev.CallID, to: current.from, creator: current.creator, accepting: accepting, acceptID: current.peerAcceptID}
 		if m.call != nil {
 			post.peer = m.call.peer
 		}
@@ -1477,12 +1491,38 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		return
 	}
 	e.c.log.Info().Str("call_id", callID).Msg("relay allocation arrived in call ack")
+	var preaccept *callerPreaccept
 	e.mu.Lock()
 	if m := e.calls[callID]; m != nil {
 		e.applyVoipSettingsCodec(m, ack, callID)
+		if m.direction == CallDirectionOutgoing && !m.group && !m.callerPreaccepted {
+			m.callerPreaccepted = true
+			preaccept = &callerPreaccept{to: m.from, creator: m.creator, video: m.localVideo || m.remoteVideo}
+		}
 	}
 	e.mu.Unlock()
+	if preaccept != nil {
+		e.sendCallerPreaccept(callID, preaccept)
+	}
 	e.onRelay(callID, ack)
+}
+
+// callerPreaccept is the caller-side <preaccept> the offer ack triggers.
+type callerPreaccept struct {
+	to, creator types.JID
+	video       bool
+}
+
+// sendCallerPreaccept sends the caller's own <preaccept> to the peer right after the offer
+// ack, as the official web client does: the peer's device learns the caller is ready before
+// it answers. Sent once per call.
+func (e *engine) sendCallerPreaccept(callID string, p *callerPreaccept) {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L277-L289
+	if err := e.sendPreaccept(callID, p.to, p.creator, p.video); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("caller preaccept after offer ack failed")
+		return
+	}
+	e.c.diag.Emit("meta", map[string]any{"event": "caller_preaccept_sent", "call_id": callID})
 }
 
 // onCallErrorAck handles an <ack class="call" error=…>. The ack id names the stanza it
@@ -1560,6 +1600,20 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		}
 		e.onUnknownCallEvent(callNode)
 		return true
+	case "accept":
+		// The CallAccept event drops the <call> stanza id; the receipt answering the
+		// accept needs it.
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L188-L195
+		callID := kids[0].AttrGetter().String("call-id")
+		acceptID := callNode.AttrGetter().String("id")
+		if callID != "" && acceptID != "" {
+			e.mu.Lock()
+			if m := e.calls[callID]; m != nil && m.direction == CallDirectionOutgoing {
+				m.peerAcceptID = acceptID
+			}
+			e.mu.Unlock()
+		}
+		return false
 	case "mute_v2":
 		mv := kids[0].AttrGetter()
 		callID := mv.String("call-id")

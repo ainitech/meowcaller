@@ -51,7 +51,7 @@ type OfferParams struct {
 }
 
 // BuildOffer builds <call to=peer><offer …>…</offer></call> with the mandatory
-// child order: privacy → audio(8k) → audio(16k) → net → capability →
+// child order: tctoken → audio(8k) → audio(16k) → net → capability →
 // destination|enc → encopt → device-identity.
 func BuildOffer(p *OfferParams, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L42-L100
@@ -65,7 +65,10 @@ func BuildOffer(p *OfferParams, log ...zerolog.Logger) waBinary.Node {
 		Msg("building offer stanza")
 	var children []waBinary.Node
 	if p.PrivacyToken != nil {
-		children = append(children, waBinary.Node{Tag: "privacy", Content: p.PrivacyToken})
+		// The trust-contact token travels as <tctoken>, the tag whatsmeow uses on messages
+		// and the working web client uses on offers; the reference's <privacy> is ignored.
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/signaling/signaling_build.go#L58-L62
+		children = append(children, waBinary.Node{Tag: "tctoken", Content: p.PrivacyToken})
 	}
 	children = append(children, audioOpus("8000"), audioOpus("16000"))
 	if p.Video {
@@ -339,6 +342,22 @@ func BuildTerminate(p *TerminateParams, log ...zerolog.Logger) waBinary.Node {
 		content = []waBinary.Node{destinationTo(p.TargetDevices)}
 	}
 	return callWrap(p.To, nil, waBinary.Node{Tag: "terminate", Attrs: attrs, Content: content})
+}
+
+// BuildAcceptReceipt builds the <receipt to id from><accept call-id call-creator/></receipt>
+// a caller sends back for the peer's <accept> stanza.
+func BuildAcceptReceipt(to types.JID, acceptID, callID string, callCreator, from types.JID, log ...zerolog.Logger) waBinary.Node {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/signaling/signaling_build.go#L293-L302
+	lg := pickLog(log)
+	lg.Debug().Str("call_id", callID).Str("accept_id", acceptID).Msg("building accept receipt")
+	return waBinary.Node{
+		Tag:   "receipt",
+		Attrs: waBinary.Attrs{"to": to, "id": acceptID, "from": from},
+		Content: []waBinary.Node{{
+			Tag:   "accept",
+			Attrs: waBinary.Attrs{"call-id": callID, "call-creator": callCreator},
+		}},
+	}
 }
 
 // BuildMuteV2 builds <mute_v2 call-id call-creator mute-state>.
