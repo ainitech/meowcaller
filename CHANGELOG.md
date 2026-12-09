@@ -7,6 +7,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-pool — `live-verified`
+
+- v0.0.31 confirmed by the consumer on 2026-12-09: bidirectional audio on an
+  outbound call to an Android phone with a companion device paired, and on an
+  inbound call. First build with audio both ways on the outbound path since the
+  mute reports began. The two v0.0.31 changes have not yet been isolated from each
+  other.
+
 ### media/relay-pool — `implemented`
 
 - The pool now keeps every dialled relay leg open (three, not two): on both traced

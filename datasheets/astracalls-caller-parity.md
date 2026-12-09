@@ -24,7 +24,9 @@ The working client's outbound 1:1 flow, in wire order, and where meowcaller stan
 | 13 | Media: send keys from our callKey and our device, receive keys from the peer's key and the accepting device | `callmanager_srtp.go#L23-L74` | per-participant receive pipelines, same inputs | v0.0.24/25 |
 | 14 | MLow by cgo (`libopus_mlow`) | `media/mlow_codec_real.go` | pure-Go MLow (`mlow/`) | by design, not ported |
 
-Every step of the caller path is aligned as of v0.0.26. A divergence found in a trace is
-fixed at that step, not by reverting the build. The pool also carries inbound 1:1 calls
-(the web client uses one transport for both directions); group calls stay on the legacy
-single-leg transport.
+Every step of the caller path is aligned as of v0.0.26, with two deliberate deviations
+since v0.0.31: the pool keeps three legs open (the web client keeps two) and no
+`accepted_elsewhere` is sent when the primary device answers. **v0.0.31 is live-verified:
+audio both ways, outbound and inbound.** A divergence found in a trace is fixed at that step,
+not by reverting the build. The pool also carries inbound 1:1 calls; group calls stay on the
+legacy single-leg transport.

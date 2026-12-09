@@ -1,8 +1,10 @@
 # Relay pool: the web client's media transport
 
-**Status:** implemented; live retest pending (first build v0.0.26). Default for 1:1 calls in both
-directions; `WithLegacyRelayTransport()` restores the single-leg transport. Group calls stay on
-the legacy transport.
+**Status:** implemented; **live-verified on v0.0.31**: audio both ways on an outbound call to an
+Android with a companion paired and on an inbound call (consumer, 2026-12-09). Default for 1:1
+calls in both directions; `WithLegacyRelayTransport()` restores the single-leg transport. Group
+calls stay on the legacy transport. Which of the two v0.0.31 changes (three open legs, no
+`accepted_elsewhere` when the primary answers) carried the fix is not yet isolated.
 
 **Reference pinned at:** AstraCalls `b13ea9367d71c3737405cb50f5e839cf668f1b74`
 (`internal/voip/transport/sctprelay.go`, `internal/voip/transport/stun.go#L115-L153`,

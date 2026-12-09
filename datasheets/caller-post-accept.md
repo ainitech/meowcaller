@@ -1,6 +1,6 @@
 # Caller stanzas after the peer accept (transport, accepted_elsewhere, mute_v2)
 
-**Status:** implemented; v0.0.23 destination filter awaiting the consumer retest (iPhone with WhatsApp Web, Android with a companion)
+**Status:** implemented; live-verified on v0.0.31 (audio both ways, outbound to an Android with a companion paired)
 
 **Reference pinned at:**
 

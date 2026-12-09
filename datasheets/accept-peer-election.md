@@ -1,6 +1,6 @@
 # Media peer election on the outgoing accept
 
-**Status:** implemented; live retest pending (iPhone with WhatsApp Web, Android with a companion)
+**Status:** implemented; live-verified on v0.0.31 (audio both ways on outbound and inbound calls)
 
 **Reference pinned at:**
 
