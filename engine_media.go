@@ -777,6 +777,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// on relay connection and the relay learns our SSRC from our FIRST RTP — it won't
 	// bridge the peer's media until it sees our stream. So we send silence frames until the
 	// Player has real audio (nextFrame() == nil means send silence).
+	//
+	// On the pool as the caller, no RTP goes out before the peer accepts: the web client
+	// connects its relays at the offer ack but starts its send loop only once the call is
+	// connecting, so the relay never sees a caller stream with no peer on the other side.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_relay.go#L29-L40
+	holdUntilAccept := pool != nil && !inbound
 	frameInterval := time.Duration(FrameSamples) * time.Second / SampleRate
 	e.mu.Lock()
 	audioFramesPerPkt := 1
@@ -795,6 +801,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			}
+			if holdUntilAccept {
+				if !e.callAccepted(callID) {
+					continue
+				}
+				holdUntilAccept = false
+				log.Info().Str("call_id", callID).Msg("peer accepted; starting outbound media")
+				e.c.diag.Emit("meta", map[string]any{"event": "send_loop_released", "call_id": callID})
 			}
 			frame := silence
 			if player, _ := callPlayerSink(call); player != nil {

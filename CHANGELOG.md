@@ -9,6 +9,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ### media/relay-pool — `implemented`
 
+- As the caller on the relay pool, no RTP goes out before the peer accepts: the
+  relays are dialled and registered at the offer ack as before, but the send loop
+  waits for the accept, as the web client does (its send loop starts only once the
+  call is connecting). Before, silence RTP flowed through the whole ringing phase.
+  Diag `send_loop_released`. Inbound calls and the legacy transport are unchanged.
+
+### media/relay-pool — `implemented`
+
 - Two web-client behaviors for the outbound case where the peer heard us and we
   heard nothing (v0.0.27 live test): the relay registration (bindings and the
   allocate with the peer SSRC list) is re-sent on every 1:1 accept, not only when

@@ -156,6 +156,16 @@ if !m.actualPeerSet {
 }
 ```
 
+## Caller RTP only after the accept (v0.0.29)
+
+AstraCalls connects its relays at the offer ack but `startMediaSendLoopLocked` runs only on
+`TransitionMediaConnected`, which needs the call in `Connecting`, i.e. after the remote accept
+(`callmanager_relay.go#L29-L40`, `callstate.go#L147-L181`). We started the send loop at
+relay connect and pushed silence RTP through the whole ringing phase, so the relay saw a
+caller stream with nobody on the other side. On the pool as the caller the send loop now
+waits for `callAccepted` (diag `send_loop_released`); the legs, registration and keepalive
+still start at the ack. Inbound calls and the legacy transport are unchanged.
+
 ## Go target
 
 - `stun.BuildSenderSubscription`, `stun.BuildSSRCSubscriptionList`,
