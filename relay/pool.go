@@ -11,11 +11,13 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Pool defaults: the web client dials up to three relays, keeps two open, pings every
-// 1.1 s, refreshes ICE consent about every 5 s and gives a leg 20 s to open.
+// Pool defaults: the web client dials up to three relays and keeps two open; we keep every
+// dialled leg, since the relay that opens slowest for us was the nearest one by the
+// server's RTT on every traced call, and the one the phone is most likely on. Ping every
+// 1.1 s, ICE consent about every 5 s, 20 s for a leg to open.
 const (
 	PoolMaxDial           = 3
-	PoolMaxOpen           = 2
+	PoolMaxOpen           = 3
 	PoolConnectTimeout    = 20 * time.Second
 	PoolKeepaliveInterval = 1100 * time.Millisecond
 	PoolConsentBasePeriod = 5 * time.Second

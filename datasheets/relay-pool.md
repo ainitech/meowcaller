@@ -186,6 +186,28 @@ per dialled relay, `is_fna`, `c2r_rtt_ms`, token ids and the advertised port
 (`pool_dial.endpoints`), and `pool_leg_capped` names a leg closed over the open cap, so the
 next trace shows which relay the phone is likely on and whether we held a leg there.
 
+## Second outbound trace (v0.0.30) and what it changed (v0.0.31)
+
+Same picture with the in-channel bindings ignored: registration and allocate fine, accept,
+our RTP out, nothing but allocate responses and pongs back. `pool_dial.endpoints` showed the
+three relays with the server's RTT: poa1c01 28 ms, gig4c02 33 ms, gru2c01 45 ms, none FNA.
+The legs that opened were gru2c01 (+17 ms) and gig4c02 (+252 ms); **poa1c01 opened last and
+was closed by the cap of two** (`pool_leg_capped`), exactly as on the first outbound trace
+(gru3c01 + gig4c02 open, poa1c01 out). On the inbound call that had voice, poa1c01 was one of
+the two open legs. The nearest relay by the server's RTT is the one the phone is most likely
+on, and it is the one we kept losing.
+
+Two changes, both on the caller's side only:
+
+- `PoolMaxOpen` is now 3: every dialled leg stays. A deviation from the web client's two,
+  taken because the leg that opens slowest for us was the nearest one on every trace.
+- `accepted_elsewhere` is not sent when the **primary** device answered (diag
+  `accepted_elsewhere_skipped` with `reason: primary_answered`); it still goes out when a
+  companion answered. Every traced call without the peer's audio was one where the primary
+  answered and this terminate went to its companions; the phone kept receiving and stopped
+  sending. The web client sends it in that case too, so this is an experiment, not parity:
+  if voice returns, the two changes are re-enabled one at a time to see which one mattered.
+
 ## Go target
 
 - `stun.BuildSenderSubscription`, `stun.BuildSSRCSubscriptionList`,

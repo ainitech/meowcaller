@@ -162,6 +162,16 @@ Validation: `TestOfferAckSendsCallerPreacceptOnce`, `TestOfferAckDoesNotPreaccep
 `TestOutgoingAcceptReceiptAnswersTheAcceptStanza`, `TestOutgoingAcceptWithoutRawStanzaSendsNoReceipt`,
 `TestOfferChildOrderIsLoadBearing` (single device inside `<destination>`).
 
+## v0.0.31: no accepted_elsewhere when the primary answers
+
+When the accept comes from the primary device (device 0), the caller sends no
+`accepted_elsewhere` at all, even with companions paired (diag `accepted_elsewhere_skipped`,
+`reason: primary_answered`). When a companion answers it still goes out to the other devices.
+The web client sends it in both cases; this is the experiment described in
+`datasheets/relay-pool.md`, taken on two outbound traces where the phone kept receiving our
+audio and stopped sending its own right after the accept. Validation:
+`TestAcceptedElsewhereSkippedWhenThePrimaryAnswers`.
+
 ## Deviations from the reference
 
 - AstraCalls re-sends transport and mute_v2 on an accept retry from the same device;

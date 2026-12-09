@@ -846,7 +846,7 @@ func TestAcceptedElsewhereSkippedWhenAcceptingDeviceNotInOfferList(t *testing.T)
 	}
 }
 
-func TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary(t *testing.T) {
+func TestAcceptedElsewhereSkippedWhenThePrimaryAnswers(t *testing.T) {
 	eng, call, sent := callerPostAcceptHarness(0, 25, 28)
 
 	eng.onAccept(&events.CallAccept{
@@ -854,15 +854,13 @@ func TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary(t *testing.T) 
 		Data:          &waBinary.Node{Tag: "accept"},
 	})
 
-	if len(*sent) != 3 || (*sent)[0].GetChildren()[0].Tag != "terminate" {
-		t.Fatalf("sent %#v, want terminate first", *sent)
+	if len(*sent) != 2 {
+		t.Fatalf("sent %d stanzas, want transport+mute_v2 and no terminate when the primary answers: %#v", len(*sent), *sent)
 	}
-	var targets []types.JID
-	for _, to := range (*sent)[0].GetChildren()[0].GetChildrenByTag("destination")[0].GetChildren() {
-		targets = append(targets, to.AttrGetter().JID("jid"))
-	}
-	if len(targets) != 2 || targets[0] != acceptingPeerDevice(25) || targets[1] != acceptingPeerDevice(28) {
-		t.Fatalf("destination = %v, want devices 25 and 28 only (the bare accept is device 0)", targets)
+	for _, node := range *sent {
+		if node.GetChildren()[0].Tag == "terminate" {
+			t.Fatalf("accepted_elsewhere went out although the primary answered: %#v", node)
+		}
 	}
 }
 

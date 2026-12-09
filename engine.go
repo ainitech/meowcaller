@@ -947,6 +947,17 @@ func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
 			"event": "accepted_elsewhere_skipped", "call_id": p.callID,
 			"reason": "accepting_device_unknown", "accept_from": p.to.String(),
 		})
+	case p.accepting.Device == 0:
+		// The primary answered. Every traced call without the peer's audio was one where the
+		// primary answered and this terminate went out to its companions; the receiving side
+		// of the phone kept working, its sending side did not. Until a trace shows otherwise,
+		// the companions are left to the server's own timeout.
+		e.c.log.Info().Str("call_id", p.callID).Int("companions", len(p.otherDevices)).
+			Msg("primary device answered; skipping accepted_elsewhere")
+		e.c.diag.Emit("meta", map[string]any{
+			"event": "accepted_elsewhere_skipped", "call_id": p.callID,
+			"reason": "primary_answered", "accepting_device": p.accepting.String(), "companions": len(p.otherDevices),
+		})
 	case len(p.otherDevices) == 0:
 		e.c.diag.Emit("meta", map[string]any{
 			"event": "accepted_elsewhere_skipped", "call_id": p.callID,

@@ -9,6 +9,21 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ### media/relay-pool — `implemented`
 
+- The pool now keeps every dialled relay leg open (three, not two): on both traced
+  outbound calls the nearest relay by the server's RTT opened last and was closed
+  by the cap, and it is the one the phone is most likely on; on the inbound call
+  that had voice it was open.
+
+### signaling/caller-post-accept — `implemented`
+
+- `accepted_elsewhere` is no longer sent when the primary device answered, only
+  when a companion did (diag `accepted_elsewhere_skipped`, `reason:
+  primary_answered`). An experiment on the outbound traces where the phone kept
+  receiving our audio and stopped sending its own right after the accept; the web
+  client sends it in that case too.
+
+### media/relay-pool — `implemented`
+
 - On the pool, STUN binding requests arriving inside the data channel are ignored,
   as the web client does; the first live trace showed them only on the outbound
   call (the one with no downlink), answered by us with a binding success. Diag
