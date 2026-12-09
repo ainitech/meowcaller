@@ -652,3 +652,121 @@ func TestAudioFramesPerPacketFollowsMaxfppAndFrameMs(t *testing.T) {
 		}
 	}
 }
+
+func acceptingPeerDevice(device uint16) types.JID {
+	jid := peerJID()
+	jid.Device = device
+	return jid
+}
+
+func callerPostAcceptHarness(devices ...uint16) (*engine, *Call, *[]waBinary.Node) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	for _, device := range devices {
+		m.peerDevices = append(m.peerDevices, acceptingPeerDevice(device))
+	}
+	sent := new([]waBinary.Node)
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		*sent = append(*sent, node)
+		return nil
+	}
+	return eng, call, sent
+}
+
+func TestOutgoingAcceptSendsCallerTransportMuteAndAcceptedElsewhere(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0, 25, 28)
+	answering := acceptingPeerDevice(25)
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answering},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if len(*sent) != 3 {
+		t.Fatalf("sent %d stanzas after accept, want terminate+transport+mute_v2: %#v", len(*sent), *sent)
+	}
+	term := (*sent)[0]
+	if term.Attrs["to"] != peerJID() {
+		t.Fatalf("terminate to = %v, want the peer's bare JID %s", term.Attrs["to"], peerJID())
+	}
+	termInner := term.GetChildren()[0]
+	if termInner.Tag != "terminate" || termInner.Attrs["reason"] != "accepted_elsewhere" || termInner.Attrs["call-creator"] != creatorJID() {
+		t.Fatalf("terminate = %#v, want reason=accepted_elsewhere from the creator", termInner)
+	}
+	var targets []types.JID
+	for _, to := range termInner.GetChildrenByTag("destination")[0].GetChildren() {
+		targets = append(targets, to.AttrGetter().JID("jid"))
+	}
+	if len(targets) != 2 || targets[0] != acceptingPeerDevice(0) || targets[1] != acceptingPeerDevice(28) {
+		t.Fatalf("terminate destination = %v, want the two devices that did not accept", targets)
+	}
+
+	transport := (*sent)[1]
+	if transport.Attrs["to"] != answering {
+		t.Fatalf("transport to = %v, want the accepting device %s", transport.Attrs["to"], answering)
+	}
+	tInner := transport.GetChildren()[0]
+	if tInner.Tag != "transport" || tInner.Attrs["transport-message-type"] != "1" || tInner.Attrs["p2p-cand-round"] != "1" {
+		t.Fatalf("transport = %#v, want type=1 round=1", tInner)
+	}
+	nets := tInner.GetChildrenByTag("net")
+	if len(nets) != 1 || nets[0].Attrs["medium"] != "2" || nets[0].Attrs["protocol"] != "0" {
+		t.Fatalf("transport net = %#v, want medium=2 protocol=0", nets)
+	}
+	if len(tInner.GetChildrenByTag("te")) != 0 {
+		t.Fatalf("caller transport must not carry a <te>: %#v", tInner)
+	}
+
+	mute := (*sent)[2]
+	mInner := mute.GetChildren()[0]
+	if mute.Attrs["to"] != answering || mInner.Tag != "mute_v2" || mInner.Attrs["mute-state"] != "0" {
+		t.Fatalf("mute_v2 = %#v to %v, want mute-state=0 to the accepting device", mInner, mute.Attrs["to"])
+	}
+
+	eng.mu.Lock()
+	kinds := map[string]int{}
+	for _, kind := range eng.calls[call.ID()].sentStanzas {
+		kinds[kind]++
+	}
+	eng.mu.Unlock()
+	if kinds["terminate"] != 1 || kinds["transport"] != 1 || kinds["mute_v2"] != 1 {
+		t.Fatalf("tracked stanza kinds = %v, want one terminate, transport and mute_v2", kinds)
+	}
+	for _, node := range *sent {
+		if id, _ := node.Attrs["id"].(string); id == "" {
+			t.Fatalf("stanza without id: %#v", node)
+		}
+	}
+}
+
+func TestOutgoingAcceptCallerStanzasGoOutOnce(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0, 25)
+	answering := acceptingPeerDevice(25)
+	accept := &events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answering},
+		Data:          &waBinary.Node{Tag: "accept"},
+	}
+
+	eng.onAccept(accept)
+	eng.onAccept(accept)
+
+	if len(*sent) != 3 {
+		t.Fatalf("sent %d stanzas over two accepts, want 3 (only the first accept signals)", len(*sent))
+	}
+}
+
+func TestOutgoingAcceptSingleDeviceSkipsAcceptedElsewhere(t *testing.T) {
+	eng, call, sent := callerPostAcceptHarness(0)
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: acceptingPeerDevice(0)},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if len(*sent) != 2 {
+		t.Fatalf("sent %d stanzas, want transport+mute_v2 only: %#v", len(*sent), *sent)
+	}
+	if (*sent)[0].GetChildren()[0].Tag != "transport" || (*sent)[1].GetChildren()[0].Tag != "mute_v2" {
+		t.Fatalf("stanzas = %v/%v, want transport then mute_v2", (*sent)[0].GetChildren()[0].Tag, (*sent)[1].GetChildren()[0].Tag)
+	}
+}

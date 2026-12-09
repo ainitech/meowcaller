@@ -62,7 +62,9 @@ type engineCall struct {
 	peerVideoPending  bool                         // we accepted the peer's upgrade; its <video state=1> is still to come
 	relayAnnounced    bool                         // our one <relaylatency> naming the relay we are on has gone out
 	preacceptSent     bool                         // the callee <preaccept> for this inbound call has gone out
-	sentStanzas       map[string]string            // stanza id -> kind (offer/preaccept/accept/relaylatency/mute_v2) for error acks
+	sentStanzas       map[string]string            // stanza id -> kind (offer/preaccept/accept/relaylatency/transport/terminate/mute_v2) for error acks
+	peerDevices       []types.JID                  // the peer devices the outgoing offer was addressed to
+	callerSignaled    bool                         // the caller-side transport/terminate/mute_v2 after the first peer accept went out
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
 	remoteVideo       bool                         // the peer is sending video to this client
@@ -525,6 +527,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	m.peerLID = peerLID.String()
 	m.creator = self
 	m.from = peerLID
+	m.peerDevices = append([]types.JID(nil), devices...)
 	m.direction = CallDirectionOutgoing
 	m.noteSentStanza(offerID, "offer")
 	m.localVideo = opts.Video
@@ -855,6 +858,70 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	}
 }
 
+// callerPostAccept is what the caller tells the network right after the peer's first accept.
+type callerPostAccept struct {
+	callID       string
+	to           types.JID // the device that accepted
+	peer         types.JID // the peer's bare user JID (the terminate's <call to>)
+	creator      types.JID
+	otherDevices []types.JID // offer destinations that did not accept
+}
+
+// sendCallerPostAccept sends the caller-side stanzas the official clients emit the moment
+// the peer accepts: <terminate reason="accepted_elsewhere"> to the peer's other devices so
+// they stop ringing, <transport transport-message-type="1" p2p-cand-round="1"> with
+// <net medium="2" protocol="0"/> telling the server this call stays on the relay with no
+// p2p round, and <mute_v2 mute-state="0"> for the microphone. Without the transport the
+// server never forwarded the peer's media to a meowcaller caller: an A/B against AstraCalls
+// from the same number to the same peers had meowcaller mute 4/4 and AstraCalls with voice.
+func (e *engine) sendCallerPostAccept(p *callerPostAccept) {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L145-L187
+	if len(p.otherDevices) > 0 {
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/signaling/signaling_build.go#L171-L182
+		reason := "accepted_elsewhere"
+		to := p.peer
+		if to.IsEmpty() {
+			to = p.to.ToNonAD()
+		}
+		term := signaling.BuildTerminate(&signaling.TerminateParams{
+			CallID: p.callID, To: to, CallCreator: p.creator,
+			Reason: &reason, TargetDevices: p.otherDevices,
+		})
+		e.sendCallerStanza(p.callID, "terminate", term)
+	}
+
+	round, msgType := "1", "1"
+	transport := signaling.BuildTransport(&signaling.TransportParams{
+		CallID: p.callID, To: p.to, CallCreator: p.creator,
+		P2PCandRound: &round, TransportMessageType: &msgType,
+	})
+	if e.sendCallerStanza(p.callID, "transport", transport) {
+		e.c.diag.Emit("meta", map[string]any{"event": "caller_transport_sent", "call_id": p.callID})
+	}
+
+	mute := signaling.BuildMuteV2(p.callID, p.to, p.creator, "0")
+	e.sendCallerStanza(p.callID, "mute_v2", mute)
+}
+
+// sendCallerStanza gives a post-accept caller stanza its id, records it for error acks and
+// transmits it; a failure is logged, since none of these stanzas is essential to the call.
+func (e *engine) sendCallerStanza(callID, kind string, node waBinary.Node) bool {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L163-L187
+	id := e.nextCallNodeID()
+	node.Attrs["id"] = id
+	e.mu.Lock()
+	if current := e.calls[callID]; current != nil {
+		current.noteSentStanza(id, kind)
+	}
+	e.mu.Unlock()
+	if err := e.transmitCallNode(context.Background(), node); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Str("stanza", kind).Msg("post-accept caller stanza failed")
+		return false
+	}
+	e.c.log.Info().Str("call_id", callID).Str("stanza", kind).Msg("sent post-accept caller stanza")
+	return true
+}
+
 // reject declines an inbound call.
 func (e *engine) reject(c *Call) error {
 	m := e.lookup(c.id)
@@ -1077,6 +1144,24 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	}
 	if m.call != nil {
 		m.call.markPeerAccepted()
+	}
+	e.mu.Lock()
+	var post *callerPostAccept
+	if current := e.calls[ev.CallID]; current != nil && !current.callerSignaled {
+		current.callerSignaled = true
+		post = &callerPostAccept{callID: ev.CallID, to: current.from, creator: current.creator}
+		if m.call != nil {
+			post.peer = m.call.peer
+		}
+		for _, device := range current.peerDevices {
+			if device != current.from {
+				post.otherDevices = append(post.otherDevices, device)
+			}
+		}
+	}
+	e.mu.Unlock()
+	if post != nil {
+		e.sendCallerPostAccept(post)
 	}
 	e.mu.Lock()
 	var holdSender *videoSender

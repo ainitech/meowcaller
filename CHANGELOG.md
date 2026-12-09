@@ -7,6 +7,20 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/caller-post-accept — `implemented`
+
+- The caller now answers the peer's first `<accept>` the way the official clients
+  do, in the same instant and in this order: `<terminate reason="accepted_elsewhere">`
+  to the peer's bare JID with a `<destination>` naming the offer devices that did
+  not accept (skipped when there are none), `<transport transport-message-type="1"
+  p2p-cand-round="1"><net medium="2" protocol="0"/>` to the accepting device, and
+  `<mute_v2 mute-state="0">` to the accepting device. The transport tells the
+  server the call stays on the relay with no p2p round; without it the server never
+  forwarded the peer's downlink to a meowcaller caller (consumer A/B against
+  AstraCalls, 4/4 pairs mute vs voice). Error acks on these stanzas are logged, not
+  terminal. Diag: `caller_transport_sent`. Datasheet
+  `datasheets/caller-post-accept.md`.
+
 ### media/relay-downlink-watchdog — `implemented`
 
 - After both ports of a relay were redialled without the peer's media (10 s
