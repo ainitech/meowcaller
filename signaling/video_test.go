@@ -16,7 +16,7 @@ func TestOfferAdvertisesVideo(t *testing.T) {
 		CallID: "CID", To: peer, CallCreator: creator,
 		DeviceKeys: []OfferDeviceKey{dk}, Capability: CapabilityOffer, Video: true,
 	})
-	want := []string{"audio", "audio", "video", "net", "capability", "enc", "encopt"}
+	want := []string{"audio", "audio", "video", "net", "capability", "destination", "encopt"}
 	if got := childTags(t, call); !eqTags(got, want) {
 		t.Errorf("video offer child tags = %v, want %v", got, want)
 	}

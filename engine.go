@@ -500,20 +500,15 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 		}
 	}
 
-	// Include the peer's privacy token when we have one (the server requires it to
-	// place a call to a contact with privacy enabled).
-	var privacyToken []byte
-	if pt, err := cli.Store.PrivacyTokens.GetPrivacyToken(ctx, peerLID); err == nil && pt != nil {
-		privacyToken = pt.Token
-	}
-
+	// No trust-contact token in the offer: the working web client sends none, and the one
+	// build that sent ours as <tctoken> never rang on the peer.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/wa/socket.go#L94-L96
 	callID := newCallID()
 	offer := signaling.BuildOffer(&signaling.OfferParams{
 		CallID:         callID,
 		To:             peerLID,
 		CallCreator:    self,
 		DeviceKeys:     deviceKeys,
-		PrivacyToken:   privacyToken,
 		Capability:     signaling.CapabilityOffer,
 		DeviceIdentity: deviceIdentity,
 		Video:          opts.Video,
@@ -1949,20 +1944,22 @@ func resolvePeerLID(ctx context.Context, cli *whatsmeow.Client, target string) (
 	if jid.Server == types.HiddenUserServer {
 		return jid, nil // already a LID — call it directly
 	}
-	if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
-		return lid, nil
-	}
+	// The server's answer comes first: the local PN→LID map can be stale and point at a
+	// LID with no devices, and an offer to that LID never rings. The map is the fallback.
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/wa/socket.go#L98-L125
 	info, err := cli.GetUserInfo(ctx, []types.JID{jid})
-	if err != nil {
-		return types.EmptyJID, fmt.Errorf("usync %s: %w", jid.User, err)
-	}
-	for _, ui := range info {
-		if !ui.LID.IsEmpty() {
-			return ui.LID, nil
+	if err == nil {
+		for _, ui := range info {
+			if !ui.LID.IsEmpty() {
+				return ui.LID, nil
+			}
 		}
 	}
-	if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+	if lid, lidErr := cli.Store.LIDs.GetLIDForPN(ctx, jid); lidErr == nil && !lid.IsEmpty() {
 		return lid, nil
+	}
+	if err != nil {
+		return types.EmptyJID, fmt.Errorf("usync %s: %w", jid.User, err)
 	}
 	return types.EmptyJID, fmt.Errorf("usync returned no LID for %s (peer unreachable or not on WhatsApp)", jid.User)
 }

@@ -51,8 +51,8 @@ type OfferParams struct {
 }
 
 // BuildOffer builds <call to=peer><offer …>…</offer></call> with the mandatory
-// child order: tctoken → audio(8k) → audio(16k) → net → capability →
-// destination|enc → encopt → device-identity.
+// child order: [tctoken] → audio(8k) → audio(16k) → net → capability →
+// destination → encopt → device-identity. The engine passes no token.
 func BuildOffer(p *OfferParams, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L42-L100
 	lg := pickLog(log)
@@ -79,16 +79,17 @@ func BuildOffer(p *OfferParams, log ...zerolog.Logger) waBinary.Node {
 	if capability != nil {
 		children = append(children, waBinary.Node{Tag: "capability", Attrs: waBinary.Attrs{"ver": "1"}, Content: capability})
 	}
-	if len(p.DeviceKeys) > 1 {
-		lg.Trace().Int("device_keys", len(p.DeviceKeys)).Msg("offer: multi-device, using destination")
+	if len(p.DeviceKeys) > 0 {
+		// Always <destination>, one <to> per device, also for a single device: the web
+		// client's offer carries the inline <enc> form nowhere, and the working client
+		// records switching to it as a regression (the peer stopped ringing).
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/signaling/signaling_build.go#L82-L89
+		lg.Trace().Int("device_keys", len(p.DeviceKeys)).Msg("offer: using destination")
 		tos := make([]waBinary.Node, len(p.DeviceKeys))
 		for i, dk := range p.DeviceKeys {
 			tos[i] = waBinary.Node{Tag: "to", Attrs: waBinary.Attrs{"jid": dk.DeviceJid}, Content: []waBinary.Node{encNode(dk)}}
 		}
 		children = append(children, waBinary.Node{Tag: "destination", Content: tos})
-	} else if len(p.DeviceKeys) == 1 {
-		lg.Trace().Msg("offer: single device, using inline enc")
-		children = append(children, encNode(p.DeviceKeys[0]))
 	}
 	children = append(children, waBinary.Node{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}})
 	if p.DeviceIdentity != nil {

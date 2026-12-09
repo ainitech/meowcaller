@@ -7,6 +7,18 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/offer — `implemented`
+
+- The outbound offer now matches the working web client step by step: no
+  trust-contact token (the v0.0.21 build that sent our privacy token as `<tctoken>`
+  never rang; the working client sends none), `<destination>` with one `<to>` per
+  device also for a single device (the inline `<enc>` form is recorded there as a
+  regression), and the peer LID resolved by the server first with the local map
+  as fallback (a stale map can name a LID with no devices). The caller `<preaccept>`
+  after the offer ack, the `<receipt>` for the accept, the participants-based
+  device pick and the accept callKey rekey are re-applied on top of the 0.0.24
+  election. Checklist: `datasheets/astracalls-caller-parity.md`.
+
 ### media/accept-peer-election — `implemented`
 
 - The device that accepts an outgoing call is now the media peer, whatever device

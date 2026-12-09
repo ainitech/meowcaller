@@ -133,7 +133,7 @@ Validation: `TestAcceptedElsewhereSkippedWhenAcceptingDeviceIsUnresolvedPhoneJID
 `TestAcceptedElsewhereFromPrimaryDeviceExcludesOnlyThePrimary`,
 `TestNonAnsweringDevicesMatchesByUserAndDeviceAcrossServers`, plus the v0.0.20 tests.
 
-## Accept receipt, caller preaccept and the offer token (v0.0.21)
+## Accept receipt, caller preaccept and the offer shape (v0.0.21, re-applied v0.0.25)
 
 - **Accept receipt.** After the mute_v2 the caller answers the accept stanza itself with
   `<receipt to="peer:device@lid" id="<accept stanza id>" from="<our LID>"><accept call-id
@@ -145,15 +145,22 @@ Validation: `TestAcceptedElsewhereSkippedWhenAcceptingDeviceIsUnresolvedPhoneJID
   own `<preaccept>` to the peer once (`sendCallerPreaccept`, reusing the callee builder: audio
   16000, encopt keygen 2, capability). Diag `caller_preaccept_sent`.
   Source: `callmanager_signaling.go#L277-L289` (`sendPreaccept := isInitiator && …`).
-- **Offer token tag.** The trust-contact token in the offer is now `<tctoken>`, not
-  `<privacy>`: whatsmeow sends it as `tctoken` on messages and AstraCalls notes the server
-  ignores a `<privacy>` token (`callmanager.go#L58-L62`). zapo still uses `privacy`
-  (`packages/voip/src/signaling/lifecycle.ts#L99-L104`); the two references disagree and the
-  working client wins. `OfferParams.PrivacyToken` keeps its name.
+- **Offer token.** None. The working client's `GetTCToken` returns nothing
+  (`internal/wa/socket.go#L94-L96`), so its offer carries neither `<privacy>` nor `<tctoken>`.
+  The v0.0.21 build sent our stored privacy token as `<tctoken>` and never rang on the peer;
+  the server most likely validated it and dropped the offer. The engine now passes no token;
+  `BuildOffer` keeps `OfferParams.PrivacyToken` (emitted as `<tctoken>`) for a caller that
+  has a real one. zapo sends the stored token as `<privacy>`, which the server ignores.
+- **Offer destination.** Always `<destination>` with one `<to>` per device, also for a single
+  device; the inline `<enc>` form is recorded by the working client as a regression
+  (`signaling_build.go#L82-L89`).
+- **Peer LID.** Resolved by the server (`GetUserInfo`) first; the local PN→LID map is the
+  fallback. A stale map pointing at a LID with no devices made offers that never rang
+  (`internal/wa/socket.go#L98-L125`).
 
 Validation: `TestOfferAckSendsCallerPreacceptOnce`, `TestOfferAckDoesNotPreacceptAnInboundCall`,
 `TestOutgoingAcceptReceiptAnswersTheAcceptStanza`, `TestOutgoingAcceptWithoutRawStanzaSendsNoReceipt`,
-`TestBuildOffer…` child order (`tctoken` first).
+`TestOfferChildOrderIsLoadBearing` (single device inside `<destination>`).
 
 ## Deviations from the reference
 

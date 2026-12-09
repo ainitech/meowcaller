@@ -61,7 +61,8 @@ func eqTags(a, b []string) bool {
 	return true
 }
 
-// TestOfferChildOrderIsLoadBearing pins the mandatory <offer> child order (single device key).
+// TestOfferChildOrderIsLoadBearing pins the mandatory <offer> child order; a single device
+// key still travels inside <destination>, as the web client's offer does.
 func TestOfferChildOrderIsLoadBearing(t *testing.T) {
 	peer, creator := peerJID(), creatorJID()
 	dk := OfferDeviceKey{DeviceJid: peer, Ciphertext: []byte{1, 2, 3}, EncType: "pkmsg"}
@@ -70,9 +71,13 @@ func TestOfferChildOrderIsLoadBearing(t *testing.T) {
 		DeviceKeys:   []OfferDeviceKey{dk},
 		PrivacyToken: []byte{0xaa, 0xbb}, Capability: CapabilityOffer, DeviceIdentity: []byte{0xcc},
 	})
-	want := []string{"tctoken", "audio", "audio", "net", "capability", "enc", "encopt", "device-identity"}
+	want := []string{"tctoken", "audio", "audio", "net", "capability", "destination", "encopt", "device-identity"}
 	if got := childTags(t, call); !eqTags(got, want) {
 		t.Errorf("child tags = %v, want %v", got, want)
+	}
+	dest, ok := getChild(t, contentNodes(t, call)[0], "destination")
+	if !ok || len(contentNodes(t, dest)) != 1 || contentNodes(t, dest)[0].Tag != "to" {
+		t.Errorf("single-device destination = %#v, want one <to>", dest)
 	}
 	if call.Tag != "call" {
 		t.Errorf("outer tag = %q, want call", call.Tag)
