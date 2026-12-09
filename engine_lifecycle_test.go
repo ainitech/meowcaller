@@ -452,7 +452,7 @@ func TestRelayRekeysToElectedPeerDevice(t *testing.T) {
 	}
 }
 
-func TestUnqualifiedAcceptPreservesRelayElectedPeerDevice(t *testing.T) {
+func TestBareAcceptOverridesRelayElectedPeerDevice(t *testing.T) {
 	eng, call := testEngineWithOutgoingCall()
 	m := eng.calls[call.ID()]
 	m.peerLID = peerJID().String()
@@ -472,19 +472,56 @@ func TestUnqualifiedAcceptPreservesRelayElectedPeerDevice(t *testing.T) {
 	}
 	eng.onRelay(call.ID(), relay)
 
+	// The primary answers as the bare JID: its media, not the companion's, is what arrives.
 	eng.onAccept(&events.CallAccept{
 		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: peerJID()},
 		Data:          &waBinary.Node{Tag: "accept"},
 	})
 
-	if len(rekeyed) != 1 || rekeyed[0] != companion.String() {
-		t.Fatalf("rekeyed peers = %v, want only %q", rekeyed, companion.String())
+	if len(rekeyed) != 2 || rekeyed[0] != companion.String() || rekeyed[1] != peerJID().String() {
+		t.Fatalf("rekeyed peers = %v, want the relay election then the accepting primary", rekeyed)
 	}
 	eng.mu.Lock()
 	gotPeer := m.peerLID
 	eng.mu.Unlock()
-	if gotPeer != companion.String() {
-		t.Fatalf("stored peer after accept = %q, want %q", gotPeer, companion.String())
+	if gotPeer != peerJID().String() {
+		t.Fatalf("stored peer after accept = %q, want the accepting device %q", gotPeer, peerJID().String())
+	}
+
+	// A relay block after the accept (transport, relaylatency) must not move the keys again.
+	eng.onRelay(call.ID(), relay)
+	eng.mu.Lock()
+	gotPeer = m.peerLID
+	eng.mu.Unlock()
+	if len(rekeyed) != 2 || gotPeer != peerJID().String() {
+		t.Fatalf("after a later relay block: rekeyed=%v peer=%q, want unchanged", rekeyed, gotPeer)
+	}
+}
+
+func TestSecondAcceptFromAnotherDeviceDoesNotMoveMediaPeer(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = peerJID().String()
+	var rekeyed []string
+	m.rekeyPeer = func(peer string) error {
+		rekeyed = append(rekeyed, peer)
+		return nil
+	}
+	first := acceptingPeerDevice(25)
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: first},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: acceptingPeerDevice(28)},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	eng.mu.Lock()
+	gotPeer := m.peerLID
+	eng.mu.Unlock()
+	if len(rekeyed) != 1 || rekeyed[0] != first.String() || gotPeer != first.String() {
+		t.Fatalf("rekeyed=%v peer=%q, want only the first accepting device %s", rekeyed, gotPeer, first)
 	}
 }
 

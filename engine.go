@@ -65,6 +65,7 @@ type engineCall struct {
 	sentStanzas       map[string]string            // stanza id -> kind (offer/preaccept/accept/relaylatency/transport/terminate/mute_v2) for error acks
 	peerDevices       []types.JID                  // the peer devices the outgoing offer was addressed to
 	callerSignaled    bool                         // the caller-side transport/terminate/mute_v2 after the first peer accept went out
+	peerAccepted      bool                         // a peer device accepted this outgoing call; its identity keys the media from here on
 	localVideo        bool                         // this client is sending, or has requested to send, video
 	videoCaps         *signaling.VideoCapabilities // <video> capability attributes for the offer/accept; nil = defaults
 	remoteVideo       bool                         // the peer is sending video to this client
@@ -1044,7 +1045,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		return
 	}
 	m.relay = rd
-	if !rd.peerJID.IsEmpty() {
+	if !rd.peerJID.IsEmpty() && !m.peerAccepted {
 		peerLID = rd.peerJID.String()
 		if peerLID != m.peerLID {
 			m.peerLID = peerLID
@@ -1190,14 +1191,30 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 			current.invitePeerDevice = device
 		}
 		e.applyVoipSettingsCodec(current, ev.Data, ev.CallID)
-		if !ev.From.IsEmpty() {
+		// The device that accepted is the one that will send media, whatever device the
+		// relay ack elected: with a companion connected the ack can name the companion
+		// while the primary answers as the bare JID, and keeping the companion left every
+		// inbound packet failing authentication (mute as long as the companion stayed
+		// paired). First accept wins; later accepts do not move the keys.
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L100-L134
+		electedPeer := current.peerLID
+		switch {
+		case ev.From.IsEmpty():
+			answeringPeer = current.peerLID
+		case current.peerAccepted:
+			answeringPeer = current.peerLID
+		default:
 			current.from = ev.From
-			answeringPeer = preferQualifiedPeer(current.peerLID, ev.From)
+			current.peerAccepted = true
 		}
 		if answeringPeer != "" && answeringPeer != current.peerLID {
 			current.peerLID = answeringPeer
 			rekeyPeer = current.rekeyPeer
 		}
+		e.c.diag.Emit("meta", map[string]any{
+			"event": "accept_peer_election", "call_id": ev.CallID, "accept_from": ev.From.String(),
+			"relay_elected": electedPeer, "media_peer": current.peerLID, "rekey": rekeyPeer != nil,
+		})
 	}
 	e.mu.Unlock()
 	if rekeyPeer != nil {
@@ -1271,21 +1288,6 @@ func inviteDeviceCapability(device types.JID, node *waBinary.Node) (groupCallDev
 		JID: device, CapabilityVersion: uint32(version),
 		Capability: append([]byte(nil), value...),
 	}, true
-}
-
-func preferQualifiedPeer(current string, signaled types.JID) string {
-	if signaled.IsEmpty() {
-		return current
-	}
-	parsed, err := types.ParseJID(current)
-	if err == nil &&
-		parsed.User == signaled.User &&
-		parsed.Server == signaled.Server &&
-		parsed.Device != 0 &&
-		signaled.Device == 0 {
-		return current
-	}
-	return signaled.String()
 }
 
 // onReject handles a <reject>. On an inbound call a reject from another device of this

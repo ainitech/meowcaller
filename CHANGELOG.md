@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/accept-peer-election — `implemented`
+
+- The device that accepts an outgoing call is now the media peer, whatever device
+  the relay ack's `peer_pid` elected. Before, an accept from the bare primary kept a
+  device-qualified relay election (upstream #17), so with a companion paired on the
+  receiving phone the receive pipelines stayed keyed to the companion while the
+  primary sent the media: every inbound packet failed authentication and the call
+  was mute for as long as the companion stayed paired. First accept wins; relay
+  blocks after the accept no longer re-elect. Diag `accept_peer_election`. Datasheet
+  `datasheets/accept-peer-election.md`.
+
 ### signaling/caller-post-accept — `implemented`
 
 - `<terminate reason="accepted_elsewhere">` now reaches only the peer devices that
