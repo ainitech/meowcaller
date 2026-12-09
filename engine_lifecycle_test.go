@@ -1174,3 +1174,21 @@ func TestOutgoingAcceptWithoutRawStanzaSendsNoReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestOutgoingAcceptResubscribesTheRelayPoolEvenWithoutARekey(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = acceptingPeerDevice(0).String()
+	resubscribed := 0
+	m.resubscribe = func() { resubscribed++ }
+	eng.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: acceptingPeerDevice(0)},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+
+	if resubscribed != 1 {
+		t.Fatalf("resubscribed %d times on an accept from the already elected device, want 1", resubscribed)
+	}
+}

@@ -1469,3 +1469,58 @@ func TestParticipantReceiveRegistryRekeyFallbackWithPeerCallKey(t *testing.T) {
 		t.Fatal("peer SRTCP under the offered callKey still authenticated after the rekey")
 	}
 }
+
+func TestParticipantReceiveRegistryAdoptsPeerAudioOnAnotherSSRC(t *testing.T) {
+	callKey := iota32()
+	self := mediaTestJID("111111111111111", 14)
+	peer := mediaTestJID("222222222222222", 0)
+	registry, err := newParticipantReceiveRegistry("CID", callKey, self.String(), peer.String(), func() participantAudioDecoder {
+		return &recordingParticipantDecoder{}
+	})
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	var adopted []uint32
+	registry.onAdoptSSRC = func(ssrc uint32) { adopted = append(adopted, ssrc) }
+
+	// The peer protects under its own keys but sends on an SSRC we did not derive.
+	const strange = 0x5a5a0001
+	tx, err := NewMediaPipeline(callKey, peer.String(), self.String(), strange, FrameSamples)
+	if err != nil {
+		t.Fatalf("peer pipeline: %v", err)
+	}
+	packet, err := tx.ProtectAudio([]byte{1, 2, 3})
+	if err != nil {
+		t.Fatalf("protect: %v", err)
+	}
+	audio, ok := registry.DecodeAudio(packet)
+	if !ok || audio.SSRC != strange || audio.DeviceJID != peer {
+		t.Fatalf("decode on a strange SSRC = %+v ok=%v, want the peer adopted", audio, ok)
+	}
+	if len(adopted) != 1 || adopted[0] != strange {
+		t.Fatalf("adopt callback = %v, want once with %#x", adopted, strange)
+	}
+	// Later packets on that SSRC decode as the peer; the derived SSRC is no longer mapped.
+	second, _ := tx.ProtectAudio([]byte{4})
+	if _, ok := registry.DecodeAudio(second); !ok {
+		t.Fatal("second packet on the adopted SSRC failed")
+	}
+	derivedPacket, derived := protectParticipantAudio(t, callKey, self, peer, []byte{9})
+	if _, ok := registry.DecodeAudio(derivedPacket); ok {
+		t.Fatalf("derived SSRC %#x still decodes after the move", derived)
+	}
+	if len(adopted) != 1 {
+		t.Fatalf("adopt callback fired again: %v", adopted)
+	}
+
+	// A stream under another key is not the peer: dropped, probed once.
+	otherKey := bytes.Repeat([]byte{0x77}, 32)
+	stranger, _ := NewMediaPipeline(otherKey, peer.String(), self.String(), 0x6b6b0002, FrameSamples)
+	bad, _ := stranger.ProtectAudio([]byte{5})
+	if _, ok := registry.DecodeAudio(bad); ok {
+		t.Fatal("a packet under another call key was adopted")
+	}
+	if len(adopted) != 1 {
+		t.Fatalf("adopt callback fired for a foreign stream: %v", adopted)
+	}
+}

@@ -95,10 +95,12 @@ func (e *engine) relayPoolSubscriptionFor(callID string, audioSsrc uint32, strea
 	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/video/pipeline.go#L102-L114
 	e.mu.Lock()
 	var peerLID string
+	var learntAudio uint32
 	video := false
 	if m := e.calls[callID]; m != nil {
 		peerLID = m.peerLID
 		video = m.localVideo || m.remoteVideo
+		learntAudio = m.peerAudioSSRC
 	}
 	e.mu.Unlock()
 	sub := relayPoolSubscription{selfSsrcs: []uint32{audioSsrc}}
@@ -118,6 +120,9 @@ func (e *engine) relayPoolSubscriptionFor(callID string, audioSsrc uint32, strea
 		if err != nil {
 			log.Warn().Err(err).Str("call_id", callID).Uint32("slot", slot).Msg("relay pool: peer SSRC derivation failed")
 			continue
+		}
+		if slot == 0 && learntAudio != 0 {
+			ssrc = learntAudio
 		}
 		sub.peerSsrcs = append(sub.peerSsrcs, ssrc)
 	}

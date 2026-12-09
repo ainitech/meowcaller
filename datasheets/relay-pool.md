@@ -124,6 +124,38 @@ func BuildBindingRequestWithSubs(username, hmacKey, senderSubscriptions []byte, 
 const WADTLSFingerprint = "sha-256 F9:CA:0C:98:A3:CC:71:D6:42:CE:5A:E2:53:D2:15:20:D3:1B:BA:D8:57:A4:F0:AF:BE:0B:FB:F3:6B:0C:A0:68"
 ```
 
+## Two web-client behaviors added in v0.0.28 (outbound: peer heard us, we did not hear the peer)
+
+- **Re-register on every accept.** AstraCalls calls `ResendSubscriptions()` in
+  `HandleCallAccept` unconditionally (`callmanager_signaling.go#L161`). We only re-sent when
+  the answering device differed from the elected one. On a plain single-device call the
+  registration (bindings + allocate with the peer SSRC list) had gone out at ack time, 50 ms
+  to 3 s later, before the callee existed on the relay; nothing was sent again at accept.
+  Now `engineCall.resubscribe` (the pool's `Resubscribe`) runs on every 1:1 accept.
+- **Follow the peer's actual audio SSRC.** AstraCalls adopts the SSRC of the first audio
+  packet that is not ours (`callmanager_media.go#L209-L220`, `actualPeerSet`) and re-sends
+  the subscription with it. We derive the peer SSRC from its JID and dropped anything else
+  ("inactive participant SSRC"). Now, in a direct call, an audio packet on an unknown SSRC is
+  probed once under the peer's keys (`adoptDirectPeerAudio`); if the WARP tag verifies it is
+  the peer, the receiver moves to that SSRC, `onAdoptSSRC` stores it on the call
+  (`peerAudioSSRC`) and the pool re-registers with it. Once per peer receiver, reset by a
+  rekey; at most 8 unknown SSRCs are probed. Stricter than AstraCalls, which adopts without
+  authenticating. Diag `peer_ssrc_adopted`.
+
+```go
+// callmanager_media.go — handleAudioRelayData
+ssrc := media.RTPSsrc(data)
+if ssrc == m.selfSsrc { return }
+if !m.actualPeerSet {
+    m.actualPeerSet = true
+    if !containsSsrc(m.peerSsrcs, ssrc) {
+        m.peerSsrcs = []uint32{ssrc}
+        m.relay.SetSubscriptionSsrc(ssrc)
+        go m.relay.ResendSubscriptions()
+    }
+}
+```
+
 ## Go target
 
 - `stun.BuildSenderSubscription`, `stun.BuildSSRCSubscriptionList`,
@@ -161,8 +193,12 @@ const WADTLSFingerprint = "sha-256 F9:CA:0C:98:A3:CC:71:D6:42:CE:5A:E2:53:D2:15:
   `TestRelayAnswerSDPCarriesTheRelayCredentialsAndCandidate`.
 - engine: `TestRelayPoolEndpointsFollowTheWebClient`,
   `TestRelayPoolSubscriptionFollowsThePeerDeviceAndVideo`, `TestRelayPoolRegistrationPackets`.
-- Live: pending. The decisive trace is `pool_leg_open` followed by the peer's RTP on a call
-  that was mute before.
+- `TestParticipantReceiveRegistryAdoptsPeerAudioOnAnotherSSRC` (adopts an authenticated
+  stranger SSRC once, drops a foreign key), `TestOutgoingAcceptResubscribesTheRelayPoolEvenWithoutARekey`,
+  `TestRelayPoolSubscriptionUsesTheLearntPeerAudioSSRC`.
+- Live, v0.0.27: inbound bidirectional; outbound the peer hears us and we hear nothing. The
+  v0.0.28 behaviors above target that. Decisive trace: `pool_registration` after the accept
+  and either `rtp in` on the derived SSRC or `peer_ssrc_adopted`.
 
 ## Deviations
 

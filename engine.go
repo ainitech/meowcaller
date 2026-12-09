@@ -70,6 +70,8 @@ type engineCall struct {
 	peerCallKey       []byte                       // the callKey the peer's <accept> echoed, when it differs from ours (receive side only)
 	callerSignaled    bool                         // the caller-side transport/terminate/mute_v2 after the first peer accept went out
 	peerAccepted      bool                         // a peer device accepted this outgoing call; its identity keys the media from here on
+	peerAudioSSRC     uint32                       // the peer's audio SSRC learnt from its first packet when it differs from the derived one
+	resubscribe       func()                       // re-sends the relay subscription on every open leg; set while the pool runs
 	callerPreaccepted bool                         // the caller-side <preaccept> after the offer ack went out
 	peerAcceptID      string                       // stanza id of the peer's <call><accept>, for the receipt
 	localVideo        bool                         // this client is sending, or has requested to send, video
@@ -1306,6 +1308,19 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 			e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Str("peer_lid", answeringPeer).Msg("failed to rekey media to answering device")
 		} else {
 			e.c.log.Info().Str("call_id", ev.CallID).Str("peer_lid", answeringPeer).Msg("rekeyed media to answering device")
+		}
+	} else {
+		// The web client re-registers on the relays at every accept, whether or not the
+		// device changed: the peer's stream only exists from now on.
+		// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_signaling.go#L161
+		e.mu.Lock()
+		var resubscribe func()
+		if current := e.calls[ev.CallID]; current != nil {
+			resubscribe = current.resubscribe
+		}
+		e.mu.Unlock()
+		if resubscribe != nil {
+			resubscribe()
 		}
 	}
 	if m.call != nil && m.call.State() < CallPhaseConnecting {

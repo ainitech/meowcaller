@@ -116,7 +116,16 @@ type participantReceiveRegistry struct {
 	installedEpoch   installedGroupRawEpoch
 	hasEpoch         bool
 	log              zerolog.Logger
+
+	// probedSSRCs are the unknown audio SSRCs already tried against the direct peer's
+	// keys, so a stray stream is probed once; onAdoptSSRC is told when one is adopted.
+	probedSSRCs map[uint32]bool
+	adoptedSSRC bool // the peer receiver already moved to the SSRC its first packet carried
+	onAdoptSSRC func(ssrc uint32)
 }
+
+// maxProbedSSRCs bounds how many unknown SSRCs a direct call probes.
+const maxProbedSSRCs = 8
 
 func newParticipantReceiveRegistry(
 	callID string,
@@ -735,6 +744,8 @@ func (r *participantReceiveRegistry) RekeyFallbackWithKey(peerLID string, callKe
 	}
 	r.byPID = make(map[uint32]*participantAudioReceiver)
 	r.fallbackID = participantID
+	r.probedSSRCs = nil
+	r.adoptedSSRC = false
 	r.rosterGeneration++
 	return nil
 }
@@ -863,13 +874,19 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 		return decodedParticipantAudio{}, false
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
 	receiver := r.bySSRC[header.Ssrc]
+	direct := !r.hasGroupUpdate
+	r.mu.RUnlock()
 	if receiver == nil {
+		if direct {
+			return r.adoptDirectPeerAudio(header, packet)
+		}
 		r.log.Debug().Uint32("ssrc", header.Ssrc).Msg("dropping audio from inactive participant SSRC")
 		return decodedParticipantAudio{}, false
 	}
 
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	receiver.mu.Lock()
 	defer receiver.mu.Unlock()
 	authenticatedHeader, payload, ok := receiver.pipe.UnprotectAudio(packet)
@@ -885,6 +902,63 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 		ParticipantID: receiver.participantID,
 		UserJID:       receiver.userJID, DeviceJID: receiver.deviceJID,
 		PID: receiver.pid, HasPID: receiver.hasPID, SSRC: authenticatedHeader.Ssrc,
+		Timestamp: authenticatedHeader.Timestamp, PCM: pcm,
+	}, true
+}
+
+// adoptDirectPeerAudio handles an audio packet whose SSRC no receiver maps in a direct call.
+// If it authenticates under the peer's keys it is the peer's stream on an SSRC other than
+// the one we derived (the web client learns the peer SSRC from the first packet the same
+// way): the peer receiver moves to that SSRC and onAdoptSSRC is told, so the relay
+// subscription follows. Anything else is dropped; each unknown SSRC is probed once.
+func (r *participantReceiveRegistry) adoptDirectPeerAudio(header rtp.RtpHeader, packet []byte) (decodedParticipantAudio, bool) {
+	// Source of truth: https://github.com/AstraOnlineWeb/AstraCalls/blob/b13ea9367d71c3737405cb50f5e839cf668f1b74/internal/voip/call/callmanager_media.go#L209-L220
+	r.mu.Lock()
+	fallback := r.byDeviceID[r.fallbackID]
+	if fallback == nil || r.hasGroupUpdate || r.adoptedSSRC || r.probedSSRCs[header.Ssrc] {
+		r.mu.Unlock()
+		r.log.Debug().Uint32("ssrc", header.Ssrc).Msg("dropping audio from inactive participant SSRC")
+		return decodedParticipantAudio{}, false
+	}
+	if r.probedSSRCs == nil {
+		r.probedSSRCs = make(map[uint32]bool)
+	}
+	if len(r.probedSSRCs) >= maxProbedSSRCs {
+		r.mu.Unlock()
+		return decodedParticipantAudio{}, false
+	}
+	r.probedSSRCs[header.Ssrc] = true
+	probe, err := NewMediaPipeline(r.callKey, r.selfLID, fallback.deviceJID.String(), header.Ssrc, FrameSamples, WithLogger(r.log))
+	if err != nil {
+		r.mu.Unlock()
+		return decodedParticipantAudio{}, false
+	}
+	authenticatedHeader, payload, ok := probe.UnprotectAudio(packet)
+	if !ok {
+		r.mu.Unlock()
+		r.log.Debug().Uint32("ssrc", header.Ssrc).Msg("unknown audio SSRC did not authenticate as the peer")
+		return decodedParticipantAudio{}, false
+	}
+	r.adoptedSSRC = true
+	fallback.mu.Lock()
+	previous := fallback.ssrc
+	delete(r.bySSRC, previous)
+	fallback.ssrc = header.Ssrc
+	fallback.pipe = probe
+	r.bySSRC[header.Ssrc] = fallback
+	pcm := fallback.decoder.Decode(payload)
+	fallback.mu.Unlock()
+	onAdopt := r.onAdoptSSRC
+	r.mu.Unlock()
+	r.log.Info().Uint32("ssrc", header.Ssrc).Uint32("derived_ssrc", previous).Str("participant_id", fallback.participantID).
+		Msg("peer audio arrived on another SSRC; following it")
+	if onAdopt != nil {
+		onAdopt(header.Ssrc)
+	}
+	return decodedParticipantAudio{
+		ParticipantID: fallback.participantID,
+		UserJID:       fallback.userJID, DeviceJID: fallback.deviceJID,
+		PID: fallback.pid, HasPID: fallback.hasPID, SSRC: authenticatedHeader.Ssrc,
 		Timestamp: authenticatedHeader.Timestamp, PCM: pcm,
 	}, true
 }

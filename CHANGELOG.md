@@ -7,6 +7,18 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-pool — `implemented`
+
+- Two web-client behaviors for the outbound case where the peer heard us and we
+  heard nothing (v0.0.27 live test): the relay registration (bindings and the
+  allocate with the peer SSRC list) is re-sent on every 1:1 accept, not only when
+  the answering device changed, since the peer's stream exists only from the
+  accept on; and in a direct call an audio packet arriving on an SSRC we did not
+  derive is probed once under the peer's keys and, when it authenticates, the
+  peer receiver moves to that SSRC and the pool re-registers with it (diag
+  `peer_ssrc_adopted`). Once per peer receiver, reset by a rekey, at most eight
+  unknown SSRCs probed.
+
 ### signaling/offer — `implemented`
 
 - A peer device whose callKey encryption fails (no Signal session could be set up)

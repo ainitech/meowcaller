@@ -875,8 +875,24 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		m.rekeyPeer = rekeyPeer
 		currentPeer = m.peerLID
 		peerKey = m.peerCallKey
+		if pool != nil {
+			m.resubscribe = pool.Resubscribe
+		}
 	}
 	e.mu.Unlock()
+	if pool != nil {
+		// The peer's audio may arrive on an SSRC other than the derived one; the registry
+		// follows it and the relay subscription must follow too.
+		audioReceivers.onAdoptSSRC = func(adopted uint32) {
+			e.mu.Lock()
+			if m := e.calls[callID]; m != nil {
+				m.peerAudioSSRC = adopted
+			}
+			e.mu.Unlock()
+			e.c.diag.Emit("relay", map[string]any{"event": "peer_ssrc_adopted", "call_id": callID, "ssrc": adopted})
+			pool.Resubscribe()
+		}
+	}
 	if currentPeer != "" && (currentPeer != peerLID || peerKey != nil) {
 		if err := rekeyPeer(currentPeer); err != nil {
 			return fmt.Errorf("rekey media to answering device: %w", err)
@@ -887,6 +903,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		e.mu.Lock()
 		if m := e.calls[callID]; m != nil {
 			m.rekeyPeer = nil
+			m.resubscribe = nil
 		}
 		e.mu.Unlock()
 	}()

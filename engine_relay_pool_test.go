@@ -143,3 +143,16 @@ func containsBytes(haystack, needle []byte) bool {
 	}
 	return false
 }
+
+func TestRelayPoolSubscriptionUsesTheLearntPeerAudioSSRC(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.localVideo, m.remoteVideo = false, false
+	m.peerLID = peerJID().String()
+	m.peerAudioSSRC = 0x5a5a0001
+	var streamSsrcs [9]uint32
+	sub := eng.relayPoolSubscriptionFor(call.ID(), 0x11, streamSsrcs, zerolog.Nop())
+	if len(sub.peerSsrcs) != 1 || sub.peerSsrcs[0] != 0x5a5a0001 {
+		t.Fatalf("peer subscription = %v, want the learnt audio SSRC", sub.peerSsrcs)
+	}
+}
