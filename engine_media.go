@@ -144,7 +144,7 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
 	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Msg("connecting media transport to relay")
 	e.c.diag.Emit("relay", map[string]any{
-		"event": "endpoint", "relay_name": ep.relayName,
+		"event": "endpoint", "relay_name": ep.relayName, "relay_addr": addr.String(),
 		"ipv4": ep.addresses[0].ipv4, "port": ep.addresses[0].port, "token_id": ep.tokenID,
 	})
 
@@ -205,17 +205,57 @@ func (e *engine) callAccepted(callID string) bool {
 	return m.call.peerAccepted
 }
 
-// redialRelay opens a fresh leg to the relay this call dials, sends the current allocate
-// and a ping on it, and swaps it under the link; the SRTP sessions are untouched.
+// WhatsApp Web names relay port 3478 FAUX_WEB_CLIENT_RELAY_PORT and 3480
+// TRUE_WEB_CLIENT_RELAY_PORT: a relay reached on the faux port completes the handshake and
+// takes the uplink but never forwards the peer's stream back. Which one a <te2> advertises
+// depends on the account's device mix, so a stalled downlink is first retried on the other
+// port of the same relay.
+const (
+	fauxWebClientRelayPort = 3478
+	trueWebClientRelayPort = 3480
+)
+
+// flipRelayPort swaps 3478 and 3480; any other port is returned unchanged.
+func flipRelayPort(port uint16) uint16 {
+	// Source of truth: https://github.com/vinikjkkj/zapo/blob/702fefc/packages/voip-media/src/relay/relay-info.ts#L88-L95
+	switch port {
+	case fauxWebClientRelayPort:
+		return trueWebClientRelayPort
+	case trueWebClientRelayPort:
+		return fauxWebClientRelayPort
+	default:
+		return port
+	}
+}
+
+// redialPort is the port the n-th redial of a stalled leg dials: the other port of the
+// same relay first, then alternating back, so one wrong advertisement is tried both ways.
+func redialPort(advertised uint16, attempt int) uint16 {
+	if attempt%2 == 1 {
+		return flipRelayPort(advertised)
+	}
+	return advertised
+}
+
+// redialRelay opens a fresh leg to the relay this call dials, on the port redialPort picks
+// for this attempt, sends the current allocate and a ping on it, and swaps it under the
+// link; the SRTP sessions are untouched.
 func (e *engine) redialRelay(ctx context.Context, callID string, rd *relayData, inbound bool, link *relayLink, allocateState *groupRelayAllocateState, attempt int, log zerolog.Logger) {
 	// Source of truth: https://github.com/vinikjkkj/zapo/blob/bceb268c846763a2cd0b494da830a54aacdc3818/packages/voip-media/src/relay/WaSctpRelay.ts#L638-L655
 	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
 		return
 	}
-	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
-	log.Warn().Str("call_id", callID).Str("relay_name", ep.relayName).Int("attempt", attempt).Msg("relay downlink still stalled; redialling the relay")
-	e.c.diag.Emit("relay", map[string]any{"event": "redial", "call_id": callID, "relay_name": ep.relayName, "attempt": attempt})
+	advertised := ep.addresses[0].port
+	port := redialPort(advertised, attempt)
+	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(port)}
+	log.Warn().Str("call_id", callID).Str("relay_name", ep.relayName).Int("attempt", attempt).
+		Uint16("advertised_port", advertised).Uint16("port", port).Str("relay_addr", addr.String()).
+		Msg("relay downlink still stalled; redialling the relay")
+	e.c.diag.Emit("relay", map[string]any{
+		"event": "redial", "call_id": callID, "relay_name": ep.relayName, "attempt": attempt,
+		"relay_addr": addr.String(), "from_port": advertised, "to_port": port, "port_flip": port != advertised,
+	})
 	leg, err := dialRelayChannel(ctx, addr, log)
 	if err != nil {
 		log.Warn().Err(err).Str("call_id", callID).Int("attempt", attempt).Msg("relay redial failed; keeping the current leg")
@@ -234,7 +274,7 @@ func (e *engine) redialRelay(ctx context.Context, callID string, rd *relayData, 
 	ping := stun.BuildWhatsappPing(tx, log)
 	_, _ = leg.Send(ping[:])
 	link.swap(leg)
-	log.Info().Str("call_id", callID).Str("relay_name", ep.relayName).Int("attempt", attempt).Msg("relay redialled; media continues on the new leg")
+	log.Info().Str("call_id", callID).Str("relay_name", ep.relayName).Int("attempt", attempt).Str("relay_addr", addr.String()).Msg("relay redialled; media continues on the new leg")
 }
 
 // runMedia runs the per-frame media loop over the relay DataChannel: the Player's frames

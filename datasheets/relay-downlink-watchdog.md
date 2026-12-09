@@ -48,6 +48,16 @@ notePeerMedia(): void { this.stalledSince = null; this.reallocated = false }
   current allocate and a ping on the new leg, then swaps it in and closes the old one.
   `Recv` blocked on the old leg continues on the new one.
 
+## Port flip (v0.0.18)
+
+- WhatsApp Web constants: 3478 `FAUX_WEB_CLIENT_RELAY_PORT`, 3480 `TRUE_WEB_CLIENT_RELAY_PORT`.
+  On the faux port the handshake completes and the uplink is taken, but the peer's stream
+  is never forwarded (zapo PR #254, `packages/voip/CHANGELOG.md`). A companion dials the
+  advertised port and is redialled once on the other port when it hears nothing (zapo
+  PR #305; `relay-info.ts#L88-L95` keeps `otherPort` for that).
+- Go: `redialPort(advertised, attempt)` flips on odd attempts and returns to the advertised
+  port on even ones; `flipRelayPort` only swaps 3478 and 3480.
+
 ## Deviations
 
 - "Re-allocate" is a log and diag marker only: meowcaller's keepalive already re-sends the

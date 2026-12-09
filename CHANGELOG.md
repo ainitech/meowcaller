@@ -7,6 +7,17 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### media/relay-downlink-watchdog — `implemented`
+
+- A stalled downlink is now first retried on the other web-client port of the
+  same relay: WhatsApp Web names 3478 `FAUX_WEB_CLIENT_RELAY_PORT` (handshake
+  and uplink accepted, downlink never forwarded) and 3480
+  `TRUE_WEB_CLIENT_RELAY_PORT`, and which one a `<te2>` advertises depends on
+  the account's device mix. The first redial flips 3478 and 3480, the second
+  goes back to the advertised port, the third flips again; other ports are
+  dialled as advertised. The `endpoint` and `redial` diag events carry
+  `relay_addr`, and `redial` says `from_port`, `to_port` and `port_flip`.
+
 ### relay/tokens — `implemented`
 
 - A `<te2>` relay endpoint that names its token with `xtoken_id` (a

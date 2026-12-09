@@ -68,3 +68,24 @@ func TestDownlinkWatchdogPeerMediaClearsTheStallButNotTheRedialCount(t *testing.
 		t.Fatalf("the redial count carries across stalls: got (%v, %d), want attempt 2 at 5 + 10 s", a, n)
 	}
 }
+
+func TestRedialPortFlipsBetweenTheWebClientPorts(t *testing.T) {
+	// Source of truth: https://github.com/vinikjkkj/zapo/blob/702fefc/packages/voip-media/src/relay/relay-info.ts#L88-L95
+	if flipRelayPort(3478) != 3480 || flipRelayPort(3480) != 3478 || flipRelayPort(443) != 443 {
+		t.Fatal("flipRelayPort must swap 3478 and 3480 and leave other ports alone")
+	}
+	cases := []struct {
+		advertised uint16
+		attempt    int
+		want       uint16
+	}{
+		{3478, 1, 3480}, {3478, 2, 3478}, {3478, 3, 3480},
+		{3480, 1, 3478}, {3480, 2, 3480},
+		{443, 1, 443}, {443, 2, 443},
+	}
+	for _, c := range cases {
+		if got := redialPort(c.advertised, c.attempt); got != c.want {
+			t.Errorf("redialPort(%d, %d) = %d, want %d", c.advertised, c.attempt, got, c.want)
+		}
+	}
+}
